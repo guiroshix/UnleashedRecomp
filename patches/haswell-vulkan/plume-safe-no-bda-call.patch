@@ -1,7 +1,7 @@
 diff --git a/plume_vulkan.cpp b/plume_vulkan.cpp
 --- a/plume_vulkan.cpp
 +++ b/plume_vulkan.cpp
-@@ -907,9 +907,12 @@
+@@ -946,9 +946,12 @@
      }
  
      uint64_t VulkanBuffer::getDeviceAddress() const {
@@ -13,5 +13,5 @@ diff --git a/plume_vulkan.cpp b/plume_vulkan.cpp
          info.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO;
          info.pNext = nullptr;
          info.buffer = vk;
-         return vkGetBufferDeviceAddress(device->vk, &info);
+         return getBufferDeviceAddress(device->vk, &info);
      }
