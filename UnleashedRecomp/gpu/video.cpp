@@ -1651,6 +1651,16 @@ static void BeginCommandList()
     commandList->setGraphicsDescriptorSet(g_textureDescriptorSet.get(), 2);
     commandList->setGraphicsDescriptorSet(g_samplerDescriptorSet.get(), 3);
 
+    // A Vulkan command buffer starts with no descriptor bindings. Re-upload
+    // and bind the current constant groups even when the game did not rewrite
+    // them since the previous frame.
+    if (g_vulkan)
+    {
+        g_dirtyStates.vertexShaderConstants = true;
+        g_dirtyStates.pixelShaderConstants = true;
+        g_dirtyStates.sharedConstants = true;
+    }
+
     g_readyForCommands = true;
     g_readyForCommands.notify_one();
 }
