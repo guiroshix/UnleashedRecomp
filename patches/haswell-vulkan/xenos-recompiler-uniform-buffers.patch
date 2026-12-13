@@ -1,7 +1,7 @@
 diff --git a/shader_recompiler.cpp b/shader_recompiler.cpp
 --- a/shader_recompiler.cpp
 +++ b/shader_recompiler.cpp
-@@ -1155,19 +1155,19 @@
+@@ -1155,18 +1155,11 @@
          case RegisterSet::Float4:
          {
 -            const char* shaderName = isPixelShader ? "Pixel" : "Vertex";
@@ -22,7 +22,7 @@ diff --git a/shader_recompiler.cpp b/shader_recompiler.cpp
              }
              
              for (uint16_t j = 0; j < constantInfo->registerCount; j++)
-@@ -1180,15 +1180,10 @@
+@@ -1180,15 +1180,6 @@
  
          case RegisterSet::Sampler:
          {
@@ -38,7 +38,7 @@ diff --git a/shader_recompiler.cpp b/shader_recompiler.cpp
              samplers.emplace(constantInfo->registerIndex, constantName);
              break;
          }
-@@ -1191,6 +1186,46 @@
+@@ -1191,4 +1186,46 @@
          }
      }
  
