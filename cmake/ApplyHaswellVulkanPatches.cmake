@@ -15,6 +15,23 @@ find_package(Git REQUIRED)
 set(_plume_dir "${UNLEASHED_RECOMP_THIRDPARTY_ROOT}/plume")
 set(_patch_dir "${CMAKE_SOURCE_DIR}/patches/haswell-vulkan")
 
+execute_process(
+    COMMAND "${GIT_EXECUTABLE}" rev-parse HEAD
+    WORKING_DIRECTORY "${_plume_dir}"
+    RESULT_VARIABLE _plume_git_result
+    OUTPUT_VARIABLE _plume_head
+    ERROR_VARIABLE _plume_git_error
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+)
+if (NOT _plume_git_result EQUAL 0)
+    message(FATAL_ERROR "Cannot read the Plume submodule revision: ${_plume_git_error}")
+endif()
+if (NOT _plume_head STREQUAL "11926860e878e68626ea99ec88562ce2b8badc4f")
+    message(FATAL_ERROR
+        "Haswell Vulkan patches target Plume 11926860e878e68626ea99ec88562ce2b8badc4f, "
+        "but the checked-out submodule is ${_plume_head}.")
+endif()
+
 function(_apply_haswell_patch relative_file marker patch_name)
     file(READ "${_plume_dir}/${relative_file}" _source)
     string(FIND "${_source}" "${marker}" _marker_position)
