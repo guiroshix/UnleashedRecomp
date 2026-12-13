@@ -132,5 +132,5 @@ function(_apply_xenos_patch relative_file marker patch_name)
     message(STATUS "Haswell Vulkan: applied XenosRecomp patch: ${patch_name}")
 endfunction()
 
-_apply_xenos_patch("shader_common.h" "DEFINE_SHARED_CONSTANTS() \\\\n    uint g_Booleans : packoffset(c16.x)" "xenos-shader-common-uniform-buffers.patch")
+_apply_xenos_patch("shader_common.h" "HASWELL_VULKAN_UBO_ABI" "xenos-shader-common-uniform-buffers.patch")
 _apply_xenos_patch("shader_recompiler.cpp" "cbuffer SharedConstants : register(b0, space6)" "xenos-recompiler-uniform-buffers.patch")
