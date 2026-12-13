@@ -55,6 +55,8 @@ function(_apply_haswell_patch relative_file marker patch_name)
 endfunction()
 
 _apply_haswell_patch("plume_vulkan.cpp" "mirrorClampToEdgeSupported" "plume-optional-extensions.patch")
+_apply_haswell_patch("plume_vulkan.h" "bufferDeviceAddressEntryPoint" "plume-buffer-device-address-khr.patch")
 _apply_haswell_patch("plume_render_interface_types.h" "DYNAMIC_CONSTANT_BUFFER" "plume-dynamic-constant-buffers.patch")
+_apply_haswell_patch("plume_vulkan.h" "disableDescriptorIndexing" "plume-descriptor-indexing-test-switch.patch")
 _apply_haswell_patch("plume_vulkan.h" "disableBufferDeviceAddress" "plume-optional-scalar-layout-device-address.patch")
 _apply_haswell_patch("plume_vulkan.cpp" "if (!device->capabilities.bufferDeviceAddress)" "plume-safe-no-bda-call.patch")
