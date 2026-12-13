@@ -1,5 +1,7 @@
 #include "video.h"
 
+#include <plume_vulkan.h>
+
 #include "imgui/imgui_common.h"
 #include "imgui/imgui_snapshot.h"
 #include "imgui/imgui_font_builder.h"
@@ -154,7 +156,7 @@ struct UploadAllocation
     const RenderBuffer* buffer;
     uint64_t offset;
     uint8_t* memory;
-    uint64_t deviceAddress;
+    uint32_t bufferIndex;
 };
 
 struct SharedConstants
@@ -458,8 +460,8 @@ struct UploadBuffer
     static constexpr size_t SIZE = 16 * 1024 * 1024;
 
     std::unique_ptr<RenderBuffer> buffer;
+    std::unique_ptr<RenderDescriptorSet> constantBufferDescriptorSets[3];
     uint8_t* memory = nullptr;
-    uint64_t deviceAddress = 0;
 };
 
 struct UploadAllocator
@@ -488,13 +490,33 @@ struct UploadAllocator
         {
             buffer.buffer = g_device->createBuffer(RenderBufferDesc::UploadBuffer(UploadBuffer::SIZE, RenderBufferFlag::CONSTANT | RenderBufferFlag::VERTEX | RenderBufferFlag::INDEX));
             buffer.memory = reinterpret_cast<uint8_t*>(buffer.buffer->map());
-            buffer.deviceAddress = buffer.buffer->getDeviceAddress();
+
+            if (g_vulkan)
+            {
+                RenderDescriptorSetBuilder descriptorSetBuilder;
+                descriptorSetBuilder.begin();
+                descriptorSetBuilder.addDynamicConstantBuffer(0);
+                descriptorSetBuilder.end();
+
+                const uint64_t constantBufferSizes[] =
+                {
+                    sizeof(g_vertexShaderConstants),
+                    sizeof(g_pixelShaderConstants),
+                    (sizeof(SharedConstants) + 15) & ~uint64_t(15)
+                };
+
+                for (size_t i = 0; i < std::size(constantBufferSizes); i++)
+                {
+                    buffer.constantBufferDescriptorSets[i] = descriptorSetBuilder.create(g_device.get());
+                    buffer.constantBufferDescriptorSets[i]->setBuffer(0, buffer.buffer.get(), constantBufferSizes[i]);
+                }
+            }
         }
         
         auto ref = buffer.buffer->at(offset);
         offset += size;
 
-        return { ref.ref, ref.offset, buffer.memory + ref.offset, buffer.deviceAddress + ref.offset };
+        return { ref.ref, ref.offset, buffer.memory + ref.offset, index };
     }
 
     template<bool TByteSwap, typename T>
@@ -1962,6 +1984,16 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
 
     if (g_vulkan)
     {
+        descriptorSetBuilder.begin();
+        descriptorSetBuilder.addDynamicConstantBuffer(0);
+        descriptorSetBuilder.end();
+
+        // Separate sets let each constant group use the upload buffer it was
+        // allocated from, even if the upload ring rolls over mid-frame.
+        pipelineLayoutBuilder.addDescriptorSet(descriptorSetBuilder); // set 4: vertex constants
+        pipelineLayoutBuilder.addDescriptorSet(descriptorSetBuilder); // set 5: pixel constants
+        pipelineLayoutBuilder.addDescriptorSet(descriptorSetBuilder); // set 6: shared constants
+
         pipelineLayoutBuilder.addPushConstant(0, 4, 24, RenderShaderStageFlag::VERTEX | RenderShaderStageFlag::PIXEL);
     }
     else
@@ -2889,9 +2921,28 @@ static void SetRootDescriptor(const UploadAllocation& allocation, size_t index)
     auto& commandList = g_commandLists[g_frame];
 
     if (g_vulkan)
-        commandList->setGraphicsPushConstants(0, &allocation.deviceAddress, 8 * index, 8);
+    {
+        auto& uploadBuffer = g_uploadAllocators[g_frame].buffers[allocation.bufferIndex];
+        auto* vkCommandList = static_cast<plume::VulkanCommandList*>(commandList.get());
+        auto* vkPipelineLayout = static_cast<plume::VulkanPipelineLayout*>(g_pipelineLayout.get());
+        auto* vkDescriptorSet = static_cast<plume::VulkanDescriptorSet*>(
+            uploadBuffer.constantBufferDescriptorSets[index].get());
+        const uint32_t dynamicOffset = static_cast<uint32_t>(allocation.offset);
+
+        vkCmdBindDescriptorSets(
+            vkCommandList->vk,
+            VK_PIPELINE_BIND_POINT_GRAPHICS,
+            vkPipelineLayout->vk,
+            static_cast<uint32_t>(4 + index),
+            1,
+            &vkDescriptorSet->vk,
+            1,
+            &dynamicOffset);
+    }
     else
+    {
         commandList->setGraphicsRootDescriptor(allocation.buffer->at(allocation.offset), index);
+    }
 }
 
 static void ProcExecuteCommandList(const RenderCommand& cmd)
