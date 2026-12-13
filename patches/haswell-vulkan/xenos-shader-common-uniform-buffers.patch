@@ -1,9 +1,11 @@
 diff --git a/shader_common.h b/shader_common.h
 --- a/shader_common.h
 +++ b/shader_common.h
-@@ -25,22 +25,21 @@
+
+@@ -25,22 +25,22 @@
  
  #ifdef __spirv__
++// HASWELL_VULKAN_UBO_ABI: shader constants are descriptor-backed uniform buffers.
  
 -struct PushConstants
 -{
