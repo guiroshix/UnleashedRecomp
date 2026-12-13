@@ -9,19 +9,20 @@ It is an opt-in experiment, not a claim that the game is already playable.
 - Plume submodule: `11926860e878e68626ea99ec88562ce2b8badc4f`
 - XenosRecomp submodule: `70a084c2392378818a4da4086e8e3420b4c3ea8d`
 
-The Plume compatibility patches in this folder were taken from the Free-Riders-Recompiled patch series, which pins the same Plume commit. One small additional patch prevents Plume from calling `vkGetBufferDeviceAddress` when the feature is unavailable.
+The Plume compatibility patches in this folder were taken from the Free-Riders-Recompiled patch series, which pins the same Plume commit. The BDA entry-point and descriptor-indexing test-switch patches are prerequisites used by that series' optional-feature patch. One small additional patch prevents Plume from calling the BDA entry point when the feature is unavailable.
 
 ## Enable
 
-Configure the project with:
+Initialize the pinned submodules, then configure:
 
 ```bash
-cmake -S . -B build -DUNLEASHED_RECOMP_HASWELL_VULKAN=ON
+git submodule update --init --recursive
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DUNLEASHED_RECOMP_HASWELL_VULKAN=ON
 ```
 
 The option applies the Plume patches automatically before Plume is added to the build. It is OFF by default and does not change D3D12 builds.
 
-The script checks for patch markers, so re-running CMake does not apply the same patch twice. If a patch cannot be applied cleanly, configuration stops rather than silently changing unrelated code.
+The script first verifies the Plume gitlink SHA, then checks patch markers, so re-running CMake does not apply the same patch twice. If a patch cannot be applied cleanly, configuration stops rather than silently changing unrelated code.
 
 ## What this first stage changes
 
