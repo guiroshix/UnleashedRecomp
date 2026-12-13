@@ -2,8 +2,16 @@
 
 #ifdef __spirv__
 
-#define g_ViewportSize vk::RawBufferLoad<float4>(g_PushConstants.VertexShaderConstants + 2880, 0x10)
-#define g_Z vk::RawBufferLoad<float4>(g_PushConstants.VertexShaderConstants + 3936, 0x10)
+cbuffer VertexShaderConstants : register(b0, space4)
+{
+    float4 g_ViewportSize : packoffset(c180);
+    float4 g_Z : packoffset(c246);
+};
+
+cbuffer SharedConstants : register(b0, space6)
+{
+    DEFINE_SHARED_CONSTANTS();
+};
 
 #else
 
