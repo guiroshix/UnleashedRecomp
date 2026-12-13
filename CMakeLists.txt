@@ -19,6 +19,9 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 project("UnleashedRecomp-ALL")
 
+option(UNLEASHED_RECOMP_HASWELL_VULKAN
+    "Apply experimental Vulkan compatibility patches for Intel Haswell/HasVK" OFF)
+
 if (APPLE)
     enable_language(OBJC OBJCXX)
 endif()
