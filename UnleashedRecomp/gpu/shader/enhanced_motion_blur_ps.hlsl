@@ -2,17 +2,25 @@
 
 #ifdef __spirv__
 
-#define g_BlurRate vk::RawBufferLoad<float4>(g_PushConstants.PixelShaderConstants + 2400, 0x10)
-#define g_ViewportSize vk::RawBufferLoad<float4>(g_PushConstants.PixelShaderConstants + 384, 0x10)
+cbuffer PixelShaderConstants : register(b0, space5)
+{
+    float4 g_BlurRate : packoffset(c150);
+    float4 g_ViewportSize : packoffset(c24);
+};
 
-#define sampColor_Texture2DDescriptorIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 0)
-#define sampColor_SamplerDescriptorIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 192)
+cbuffer SharedConstants : register(b0, space6)
+{
+    uint sampColor_Texture2DDescriptorIndex : packoffset(c0.x);
+    uint sampColor_SamplerDescriptorIndex : packoffset(c12.x);
 
-#define sampVelocityMap_Texture2DDescriptorIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 4)
-#define sampVelocityMap_SamplerDescriptorIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 196)
+    uint sampVelocityMap_Texture2DDescriptorIndex : packoffset(c0.y);
+    uint sampVelocityMap_SamplerDescriptorIndex : packoffset(c12.y);
 
-#define sampZBuffer_Texture2DDescriptorIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 8)
-#define sampZBuffer_SamplerDescriptorIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 200)
+    uint sampZBuffer_Texture2DDescriptorIndex : packoffset(c0.z);
+    uint sampZBuffer_SamplerDescriptorIndex : packoffset(c12.z);
+
+    DEFINE_SHARED_CONSTANTS();
+};
 
 #else
 
