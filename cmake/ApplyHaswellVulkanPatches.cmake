@@ -134,6 +134,7 @@ endfunction()
 
 _apply_xenos_patch("shader_common.h" "HASWELL_VULKAN_UBO_ABI" "xenos-shader-common-uniform-buffers.patch")
 _apply_xenos_patch("shader_recompiler.cpp" "cbuffer SharedConstants : register(b0, space6)" "xenos-recompiler-uniform-buffers.patch")
+_apply_xenos_patch("shader_common.h" "HASWELL_VULKAN_BOUNDED_DESCRIPTORS" "xenos-bounded-descriptor-arrays.patch")
 
 # Fail during configuration rather than much later in DXC if the shader ABI patch
 # did not leave the shared-constants macro in the SPIR-V branch.
@@ -146,4 +147,8 @@ if (_xenos_ubo_marker EQUAL -1 OR _xenos_shared_constants_macro EQUAL -1)
         "DEFINE_SHARED_CONSTANTS() UBO macro. Run "
         "bash patches/haswell-vulkan/apply-xenosrecomp-fixes.sh and reconfigure.")
 endif()
-message(STATUS "Haswell Vulkan: verified XenosRecomp SPIR-V shared-constants UBO macro")
+string(FIND "${_xenos_shader_common}" "HASWELL_VULKAN_BOUNDED_DESCRIPTORS" _xenos_bounded_marker)
+if (_xenos_bounded_marker EQUAL -1)
+    message(FATAL_ERROR "Haswell Vulkan: XenosRecomp shader_common.h is missing fixed-size descriptor arrays.")
+endif()
+message(STATUS "Haswell Vulkan: verified XenosRecomp UBO ABI and bounded descriptor arrays")

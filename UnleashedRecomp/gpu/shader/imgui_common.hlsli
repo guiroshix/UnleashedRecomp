@@ -20,8 +20,14 @@ struct PushConstants
     float Outline;
 };
 
+#if defined(__spirv__) && defined(UNLEASHED_RECOMP_HASWELL_VULKAN)
+// Haswell's Vulkan fallback binds a complete, fixed-size descriptor array per draw.
+Texture2D<float4> g_Texture2DDescriptorHeap[16] : register(t0, space0);
+SamplerState g_SamplerDescriptorHeap[16] : register(s0, space1);
+#else
 Texture2D<float4> g_Texture2DDescriptorHeap[] : register(t0, space0);
 SamplerState g_SamplerDescriptorHeap[] : register(s0, space1);
+#endif
 [[vk::push_constant]] ConstantBuffer<PushConstants> g_PushConstants : register(b0, space2);
 
 struct Interpolators

@@ -1,0 +1,52 @@
+# Haswell Vulkan bounded descriptors
+
+Status: implementation in progress on `experimental/haswell-bounded-descriptors`.
+
+## Why
+
+The target Intel HasVK device reports no Vulkan descriptor indexing, runtime descriptor arrays, partially-bound descriptors, or non-uniform sampled-image indexing. The default renderer's unbounded heaps (65,536 textures and 1,024 samplers) therefore cannot be used on this device.
+
+The game has 16 texture slots and 16 sampler slots in its guest state. The fallback uses those slots as the fixed descriptor-array indices and binds fully populated descriptor sets for each draw. It does not emulate descriptor indexing or pretend that missing device features exist.
+
+## ABI
+
+For the main game pipeline layout:
+
+| Set | Binding | Contents | Count |
+|---|---:|---|---:|
+| 0 | 0 | 2D sampled images | 16 |
+| 1 | 0 | 3D sampled images | 16 |
+| 2 | 0 | Cube sampled images | 16 |
+| 3 | 0 | Samplers | 16 |
+| 4 | 0 | Vertex shader constants, dynamic UBO | 1 |
+| 5 | 0 | Pixel shader constants, dynamic UBO | 1 |
+| 6 | 0 | Shared constants, dynamic UBO | 1 |
+
+Every element in every descriptor array must be initialized before binding. Null entries use dimension-compatible zero-reading textures and a valid default sampler. The shader indices in the uploaded shared-constants block become the local slot numbers 0 through 15; the host-side shadow state continues to retain global resource identifiers for change tracking.
+
+The ImGui layout is separate: set 0 is a 16-entry 2D texture array and set 1 is a 16-entry sampler array. Its font-atlas bit remains a shader mode flag; the descriptor index itself is always the local slot 0 in the bounded path.
+
+## Implementation sequence
+
+1. **Shader ABI:** use fixed-size arrays only for SPIR-V builds with `UNLEASHED_RECOMP_HASWELL_VULKAN`; retain runtime arrays for all normal builds and D3D12. Confirm the compiler emits fixed `OpTypeArray` declarations and no descriptor-indexing capabilities.
+2. **Main renderer:** maintain the 16 bound resources by dimensionality, build a per-frame descriptor-set cache keyed by Vulkan image-view and sampler handles, and bind the matching four sets immediately before each guest draw. Keep set contents immutable until the frame fence has completed; reset that frame's descriptor pools only after its fence is waited.
+3. **Helper pipelines:** bind bounded sets for stretch-rect and MSAA resolve copies, gamma correction, and ImGui. These pipelines use different layouts and must not accidentally bind a descriptor set from the main layout.
+4. **Limits and validation:** check sampled-image/sampler counts, dynamic uniform-buffer limits and alignment, run Vulkan validation, and test in order: device creation, renderer initialization, shader/pipeline creation, first frame, title/menu, stage loading, gameplay.
+
+## Guardrails
+
+- This fallback is active only for the opt-in Linux Haswell Vulkan build. The default descriptor-indexing path and D3D12 behavior must remain unchanged.
+- Do not set descriptor-indexing feature bits to true when the driver reports false.
+- Do not use update-after-bind, variable descriptor counts, or partially-bound descriptor flags for bounded sets.
+- A descriptor set must never be updated after it has been bound for work that may still be in flight.
+- Do not claim success from a compile-only result. Record build, validation-layer and runtime results separately.
+
+## Current checkpoints
+
+- [x] Dedicated branch created from `experimental/haswell-vulkan`.
+- [x] Confirmed the fork's Plume pin matches the Free Riders reference pin.
+- [ ] Fixed-size game and ImGui shader arrays.
+- [ ] Per-frame game descriptor-set cache and local-slot constant remap.
+- [ ] Gamma, stretch/resolve and ImGui helper bindings.
+- [ ] Build and SPIR-V reflection checks.
+- [ ] HD 4600 runtime validation.

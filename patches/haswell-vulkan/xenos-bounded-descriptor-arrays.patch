@@ -1,0 +1,21 @@
+diff --git a/shader_common.h b/shader_common.h
+--- a/shader_common.h
++++ b/shader_common.h
+@@ -50,4 +50,15 @@
+-Texture2D<float4> g_Texture2DDescriptorHeap[] : register(t0, space0);
+-Texture3D<float4> g_Texture3DDescriptorHeap[] : register(t0, space1);
+-TextureCube<float4> g_TextureCubeDescriptorHeap[] : register(t0, space2);
+-SamplerState g_SamplerDescriptorHeap[] : register(s0, space3);
++// HASWELL_VULKAN_BOUNDED_DESCRIPTORS: no runtime descriptor arrays or
++// partially-bound descriptors on the targeted Haswell Vulkan driver.
++#if defined(__spirv__) && defined(UNLEASHED_RECOMP_HASWELL_VULKAN)
++Texture2D<float4> g_Texture2DDescriptorHeap[16] : register(t0, space0);
++Texture3D<float4> g_Texture3DDescriptorHeap[16] : register(t0, space1);
++TextureCube<float4> g_TextureCubeDescriptorHeap[16] : register(t0, space2);
++SamplerState g_SamplerDescriptorHeap[16] : register(s0, space3);
++#else
++Texture2D<float4> g_Texture2DDescriptorHeap[] : register(t0, space0);
++Texture3D<float4> g_Texture3DDescriptorHeap[] : register(t0, space1);
++TextureCube<float4> g_TextureCubeDescriptorHeap[] : register(t0, space2);
++SamplerState g_SamplerDescriptorHeap[] : register(s0, space3);
++#endif
