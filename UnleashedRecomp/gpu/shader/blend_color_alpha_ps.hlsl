@@ -1,6 +1,6 @@
 #include "../../../tools/XenosRecomp/XenosRecomp/shader_common.h"
 
-#ifdef __spirv__
+#if defined(__spirv__) && defined(UNLEASHED_RECOMP_HASWELL_VULKAN)
 
 cbuffer PixelShaderConstants : register(b0, space5)
 {
@@ -13,6 +13,12 @@ cbuffer SharedConstants : register(b0, space6)
     uint s0_SamplerDescriptorIndex : packoffset(c12.x);
     DEFINE_SHARED_CONSTANTS();
 };
+
+#elif defined(__spirv__)
+
+#define g_SrcAlpha_DestAlpha vk::RawBufferLoad<float4>(g_PushConstants.PixelShaderConstants + 2400, 0x10)
+#define s0_Texture2DDescriptorIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 0)
+#define s0_SamplerDescriptorIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 192)
 
 #else
 
