@@ -56,7 +56,7 @@ The required compiler-side check is that these Haswell SPIR-V modules contain fi
 
 ## Implementation notes
 
-The renderer keeps the original descriptor-indexed path when the Haswell option is OFF. In the opt-in path it stores the selected Vulkan image views by guest texture slot and remaps the uploaded `SharedConstants` indices to that slot. Per-frame descriptor pools are only reset after the matching command fence completes. Guest texture/surface references used by bounded descriptor sets are retained until the same fence, then released before the existing deferred-resource destruction pass.
+The renderer keeps the original descriptor-indexed path when the Haswell option is OFF. In the opt-in path it stores the selected Vulkan image views by guest texture slot and remaps the uploaded `SharedConstants` indices to that slot. Per-frame descriptor pools are reset only after the matching command fence completes. Resource destruction continues through the renderer's existing deferred-destruction queue: `ProcBeginCommandList` processes `g_tempResources[g_frame]` only after that frame's fence has been waited and the bounded descriptor caches have been reset. The fallback does not add an extra `GuestResource::AddRef/Release` pair, because that internal `Release()` only decrements the guest refcount and does not invoke the guest destruction hook.
 
 The device creation code in the pinned Plume revision passes the queried `VkPhysicalDeviceFeatures` through to `vkCreateDevice`. Therefore the driver's advertised `shaderSampledImageArrayDynamicIndexing` core feature is enabled when supported; the fallback does not require or enable non-uniform descriptor indexing.
 
@@ -65,7 +65,7 @@ The device creation code in the pinned Plume revision passes the queried `VkPhys
 - [x] Dedicated branch created from `experimental/haswell-vulkan`.
 - [x] Confirmed the fork's Plume pin matches the Free Riders reference pin.
 - [x] Fixed-size game, ImGui, copy and MSAA resolve shader declarations are wired into the opt-in build path.
-- [x] Per-frame descriptor-set caches, local-slot constant remap, and frame-fence resource retention are implemented in `video.cpp`.
+- [x] Per-frame descriptor-set caches and local-slot constant remap are implemented in `video.cpp`; cache reset is ordered before the existing frame-deferred resource destruction.
 - [x] Gamma, stretch/resolve and ImGui helper bindings are implemented.
 - [ ] Generated SPIR-V reflection: fixed array lengths and absence of descriptor-indexing capabilities (not run).
 - [ ] Build and SPIR-V reflection checks (not run in this environment).
