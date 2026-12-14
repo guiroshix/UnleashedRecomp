@@ -21,6 +21,14 @@ jobs:
       CMAKE_PRESET: linux-debug
 
     steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Validate Haswell shader ABI source contract
+        run: python3 patches/haswell-vulkan/validate_shader_abi.py
+
       - name: Validate private asset credentials
         env:
           ASSET_REPO: ${{ secrets.ASSET_REPO }}
@@ -32,11 +40,6 @@ jobs:
             echo "::error::Set ASSET_REPO to the private asset repository (owner/name) and ASSET_REPO_TOKEN to a token with read-only Contents access."
             exit 1
           fi
-
-      - name: Checkout Repository
-        uses: actions/checkout@v7
-        with:
-          submodules: recursive
 
       - name: Checkout Private Repository
         uses: actions/checkout@v7
