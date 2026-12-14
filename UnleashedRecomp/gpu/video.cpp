@@ -168,6 +168,21 @@ struct UploadAllocation
 #endif
 };
 
+static uint32_t GetUniformBufferUploadAlignment()
+{
+#ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
+    if (g_vulkan)
+    {
+        const auto* device = static_cast<const plume::VulkanDevice*>(g_device.get());
+        const VkDeviceSize minAlignment = device->physicalDeviceProperties.limits.minUniformBufferOffsetAlignment;
+        const VkDeviceSize alignment = std::max<VkDeviceSize>(0x100, minAlignment);
+        assert(alignment <= 0xFFFFFFFFull);
+        return static_cast<uint32_t>(alignment);
+    }
+#endif
+    return 0x100;
+}
+
 struct SharedConstants
 {
     uint32_t texture2DIndices[16]{};
@@ -2301,6 +2316,35 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
 
     g_capabilities = g_device->getCapabilities();
 
+#ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
+    if (g_vulkan)
+    {
+        const auto& limits = static_cast<const plume::VulkanDevice*>(g_device.get())->physicalDeviceProperties.limits;
+        constexpr uint32_t requiredDynamicUniformBuffers = 3;
+        constexpr uint32_t requiredPerStageUniformBuffers = 3;
+        const VkDeviceSize requiredUniformBufferRange = std::max<VkDeviceSize>({
+            sizeof(g_vertexShaderConstants),
+            sizeof(g_pixelShaderConstants),
+            (sizeof(SharedConstants) + 15) & ~size_t(15)
+        });
+
+        if (limits.maxDescriptorSetUniformBuffers < requiredDynamicUniformBuffers ||
+            limits.maxDescriptorSetUniformBuffersDynamic < requiredDynamicUniformBuffers ||
+            limits.maxPerStageDescriptorUniformBuffers < requiredPerStageUniformBuffers ||
+            limits.maxUniformBufferRange < requiredUniformBufferRange)
+        {
+            fprintf(stderr,
+                "Haswell Vulkan: insufficient uniform-buffer limits "
+                "(descriptor-set UBOs %u/%u, dynamic UBOs %u/%u, per-stage UBOs %u/%u, range %u/%llu bytes).\n",
+                limits.maxDescriptorSetUniformBuffers, requiredDynamicUniformBuffers,
+                limits.maxDescriptorSetUniformBuffersDynamic, requiredDynamicUniformBuffers,
+                limits.maxPerStageDescriptorUniformBuffers, requiredPerStageUniformBuffers,
+                limits.maxUniformBufferRange, static_cast<unsigned long long>(requiredUniformBufferRange));
+            return false;
+        }
+    }
+#endif
+
     LoadEmbeddedResources();
 
     constexpr uint64_t LowEndMemoryLimit = 2048ULL * 1024ULL * 1024ULL;
@@ -3545,7 +3589,7 @@ static void ProcExecuteCommandList(const RenderCommand& cmd)
 
             if (gammaDescriptorsReady)
             {
-                SetRootDescriptor(g_uploadAllocators[g_frame].allocate<false>(&constants, sizeof(constants), 0x100), 2);
+                SetRootDescriptor(g_uploadAllocators[g_frame].allocate<false>(&constants, sizeof(constants), GetUniformBufferUploadAlignment()), 2);
                 commandList->setFramebuffer(framebuffer.get());
                 commandList->setViewports(RenderViewport(0.0f, 0.0f, g_swapChain->getWidth(), g_swapChain->getHeight()));
                 commandList->setScissors(RenderRect(0, 0, g_swapChain->getWidth(), g_swapChain->getHeight()));
@@ -5146,13 +5190,13 @@ static void FlushRenderStateForRenderThread()
 
     if (g_dirtyStates.vertexShaderConstants)
     {
-        auto vertexShaderConstants = g_uploadAllocators[g_frame].allocate<true>(g_vertexShaderConstants, sizeof(g_vertexShaderConstants), 0x100);
+        auto vertexShaderConstants = g_uploadAllocators[g_frame].allocate<true>(g_vertexShaderConstants, sizeof(g_vertexShaderConstants), GetUniformBufferUploadAlignment());
         SetRootDescriptor(vertexShaderConstants, 0);
     }
 
     if (g_dirtyStates.pixelShaderConstants)
     {
-        auto pixelShaderConstants = g_uploadAllocators[g_frame].allocate<true>(g_pixelShaderConstants, sizeof(g_pixelShaderConstants), 0x100);
+        auto pixelShaderConstants = g_uploadAllocators[g_frame].allocate<true>(g_pixelShaderConstants, sizeof(g_pixelShaderConstants), GetUniformBufferUploadAlignment());
         SetRootDescriptor(pixelShaderConstants, 1);
     }
 
@@ -5169,13 +5213,13 @@ static void FlushRenderStateForRenderThread()
                 boundedConstants.textureCubeIndices[index] = index;
                 boundedConstants.samplerIndices[index] = index;
             }
-            auto sharedConstants = g_uploadAllocators[g_frame].allocate<false>(&boundedConstants, sizeof(boundedConstants), 0x100);
+            auto sharedConstants = g_uploadAllocators[g_frame].allocate<false>(&boundedConstants, sizeof(boundedConstants), GetUniformBufferUploadAlignment());
             SetRootDescriptor(sharedConstants, 2);
         }
         else
 #endif
         {
-            auto sharedConstants = g_uploadAllocators[g_frame].allocate<false>(&g_sharedConstants, sizeof(g_sharedConstants), 0x100);
+            auto sharedConstants = g_uploadAllocators[g_frame].allocate<false>(&g_sharedConstants, sizeof(g_sharedConstants), GetUniformBufferUploadAlignment());
             SetRootDescriptor(sharedConstants, 2);
         }
     }
