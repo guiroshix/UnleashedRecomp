@@ -32,7 +32,6 @@ diff --git a/shader_common.h b/shader_common.h
  #else
  
  #define DEFINE_SHARED_CONSTANTS() \
-
 @@ -178,4 +171,4 @@
  float4 tfetchTexcoord(uint swappedTexcoords, float4 value, uint semanticIndex)
  {
