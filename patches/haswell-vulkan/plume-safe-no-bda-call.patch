@@ -1,7 +1,7 @@
 diff --git a/plume_vulkan.cpp b/plume_vulkan.cpp
 --- a/plume_vulkan.cpp
 +++ b/plume_vulkan.cpp
-@@ -946,9 +946,12 @@
+@@ -946,9 +946,13 @@
      }
  
      uint64_t VulkanBuffer::getDeviceAddress() const {
