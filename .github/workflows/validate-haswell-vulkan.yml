@@ -2,8 +2,6 @@ name: validate-haswell-vulkan
 
 on:
   workflow_dispatch:
-    branches:
-      - experimental/haswell-bounded-descriptors
   pull_request:
     branches:
       - experimental/haswell-vulkan
@@ -15,7 +13,7 @@ concurrency:
 jobs:
   build-linux-haswell:
     name: Build Linux HasVK (opt-in)
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     env:
       LLVM_VERSION: 18
       CMAKE_PRESET: linux-debug

@@ -17,8 +17,8 @@ jobs:
     strategy:
       matrix:
         arch: [
-          { "name": "x86_64", "runner": "ubuntu-26.04" },
-          { "name": "arm64", "runner": "ubuntu-26.04-arm" },
+          { "name": "x86_64", "runner": "ubuntu-latest" },
+          { "name": "arm64", "runner": "ubuntu-24.04-arm" },
         ]
         preset: ["linux-debug", "linux-release", "linux-relwithdebinfo"]
     env:
@@ -174,8 +174,8 @@ jobs:
     strategy:
       matrix:
         arch: [
-          {"name": "x86_64", "runner": "ubuntu-26.04"},
-          {"name": "arm64", "runner": "ubuntu-26.04-arm"},
+          {"name": "x86_64", "runner": "ubuntu-latest"},
+          {"name": "arm64", "runner": "ubuntu-24.04-arm"},
         ]
     env:
       FLATPAK_ID: io.github.hedge_dev.unleashedrecomp
