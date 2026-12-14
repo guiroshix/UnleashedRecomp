@@ -2,7 +2,7 @@
 
 #include "copy_common.hlsli"
 
-Texture2DMS<float4, SAMPLE_COUNT> g_Texture2DMSDescriptorHeap[] : register(t0, space0);
+Texture2DMS<float4, SAMPLE_COUNT> g_Texture2DMSDescriptorHeap[UNLEASHED_RECOMP_COPY_DESCRIPTOR_ARRAY_SIZE] : register(t0, space0);
 
 float4 main(in float4 position : SV_Position) : SV_Target
 {
