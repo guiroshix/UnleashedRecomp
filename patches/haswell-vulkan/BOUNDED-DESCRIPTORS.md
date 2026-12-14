@@ -26,6 +26,19 @@ Every element in every descriptor array must be initialized before binding. Null
 
 The ImGui layout is separate: set 0 is a 16-entry 2D texture array and set 1 is a 16-entry sampler array. Its font-atlas bit remains a shader mode flag; the descriptor index itself is always the local slot 0 in the bounded path.
 
+## Shader declaration coverage
+
+The bounded ABI must apply to every descriptor array, not only the main Xenos-generated shader heap:
+
+- XenosRecomp's `shader_common.h`: fixed 16-entry 2D, 3D, cube and sampler arrays for the guest renderer.
+- `imgui_common.hlsli`: fixed 16-entry 2D and sampler arrays for ImGui.
+- `copy_color_ps.hlsl` and `copy_depth_ps.hlsl`: fixed 16-entry source texture arrays for stretch/copy helpers.
+- `resolve_msaa_color.hlsli` and `resolve_msaa_depth.hlsli`: fixed 16-entry multisampled source texture arrays for color and depth resolves.
+
+The four copy/resolve shader declarations share `UNLEASHED_RECOMP_COPY_DESCRIPTOR_ARRAY_SIZE` from `copy_common.hlsli`. The macro expands to 16 only for Haswell Vulkan SPIR-V builds and to an empty array size for the original runtime-array path. The DXIL and ordinary Vulkan paths therefore retain their prior declarations.
+
+The required compiler-side check is that these Haswell SPIR-V modules contain fixed `OpTypeArray` declarations with length 16 and do not require `RuntimeDescriptorArray`, `DescriptorIndexing`, `NonUniform` or partially-bound descriptor features. This still needs to be verified from generated SPIR-V.
+
 ## Implementation sequence
 
 1. **Shader ABI:** use fixed-size arrays only for SPIR-V builds with `UNLEASHED_RECOMP_HASWELL_VULKAN`; retain runtime arrays for all normal builds and D3D12. Confirm the compiler emits fixed `OpTypeArray` declarations and no descriptor-indexing capabilities.
@@ -51,8 +64,9 @@ The device creation code in the pinned Plume revision passes the queried `VkPhys
 
 - [x] Dedicated branch created from `experimental/haswell-vulkan`.
 - [x] Confirmed the fork's Plume pin matches the Free Riders reference pin.
-- [x] Fixed-size game and ImGui shader arrays are wired into the opt-in build path.
+- [x] Fixed-size game, ImGui, copy and MSAA resolve shader declarations are wired into the opt-in build path.
 - [x] Per-frame descriptor-set caches, local-slot constant remap, and frame-fence resource retention are implemented in `video.cpp`.
 - [x] Gamma, stretch/resolve and ImGui helper bindings are implemented.
+- [ ] Generated SPIR-V reflection: fixed array lengths and absence of descriptor-indexing capabilities (not run).
 - [ ] Build and SPIR-V reflection checks (not run in this environment).
 - [ ] HD 4600 runtime validation (not run).
