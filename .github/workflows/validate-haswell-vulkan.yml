@@ -21,6 +21,18 @@ jobs:
       CMAKE_PRESET: linux-debug
 
     steps:
+      - name: Validate private asset credentials
+        env:
+          ASSET_REPO: ${{ secrets.ASSET_REPO }}
+          ASSET_REPO_TOKEN: ${{ secrets.ASSET_REPO_TOKEN }}
+        shell: bash
+        run: |
+          if [[ -z "${ASSET_REPO}" || -z "${ASSET_REPO_TOKEN}" ]]; then
+            echo "::error::Missing required repository Actions secrets: ASSET_REPO and/or ASSET_REPO_TOKEN."
+            echo "::error::Set ASSET_REPO to the private asset repository (owner/name) and ASSET_REPO_TOKEN to a token with read-only Contents access."
+            exit 1
+          fi
+
       - name: Checkout Repository
         uses: actions/checkout@v7
         with:
