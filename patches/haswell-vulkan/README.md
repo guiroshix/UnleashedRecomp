@@ -29,7 +29,7 @@ The script first verifies the Plume gitlink SHA, then checks patch markers, so r
 - Keeps only `VK_KHR_swapchain` required at the Plume device-extension gate.
 - Makes Scalar Block Layout and Buffer Device Address optional, respecting Vulkan 1.2 core promotion and the queried feature bits.
 - Makes Robustness 2 and sampler mirror-clamp optional, using Plume's placeholder-buffer and sampler fallback paths.
-- Adds Plume's dynamic uniform-buffer descriptor range type.
+- Adds Plume's dynamic uniform-buffer descriptor range type, aligns dynamic offsets to the device's `minUniformBufferOffsetAlignment`, and checks required UBO descriptor/range limits at startup.
 - Replaces the Unleashed Vulkan constant-buffer address push constants with three dynamic uniform-buffer descriptor sets (sets 4, 5 and 6).
 - Changes XenosRecomp's generated SPIR-V ABI and the special gamma, movie, CSD, alpha-blend, motion-blur and Gaussian-blur shaders to read constants from those uniform buffers.
 - Keeps the old BDA path and old SPIR-V shader branches when the experimental CMake option is OFF. D3D12 root descriptors are not changed.
@@ -52,7 +52,7 @@ The Linux workflow needs the private shader-asset repository used by `UnleashedR
 - `ASSET_REPO`: private repository in `owner/name` form.
 - `ASSET_REPO_TOKEN`: a token with read-only **Contents** access to that repository.
 
-The initial workflow attempt stopped at the private checkout because `ASSET_REPO_TOKEN` was not configured; dependency installation and compilation were skipped. The workflow now checks both secrets first and emits an actionable error rather than failing inside `actions/checkout`.
+The initial workflow attempt stopped at the private checkout because `ASSET_REPO_TOKEN` was not configured; dependency installation and compilation were skipped. The workflow first runs `patches/haswell-vulkan/validate_shader_abi.py` to check the fixed-array source contract, then checks both secrets and emits an actionable error rather than failing inside `actions/checkout`. The source check can pass independently; the actual compile still requires the private asset repository.
 
 ## Build and report
 
