@@ -41,9 +41,18 @@ The UBO path is opt-in and currently changes the C++ renderer, XenosRecomp gener
 
 Haswell's Vulkan path uses a fixed 16-entry descriptor ABI, matching the game's 16 texture and sampler fetch slots. The implementation is being kept in small, independently reviewable commits on `experimental/haswell-bounded-descriptors`.
 
-The shader-side declarations are being changed from runtime-sized arrays to fixed arrays when `UNLEASHED_RECOMP_HASWELL_VULKAN` is enabled. The renderer must then bind per-draw descriptor sets for the active 2D, 3D, cube and sampler resources. The normal descriptor-indexing path remains unchanged when the option is OFF.
+The shader-side declarations are changed from runtime-sized arrays to fixed arrays when `UNLEASHED_RECOMP_HASWELL_VULKAN` is enabled. This covers the Xenos-generated 2D/3D/cube/sampler heaps, ImGui's 2D/sampler heaps, and the copy/resolve helper shaders (including multisampled color and depth). The normal descriptor-indexing path remains unchanged when the option is OFF.
 
-The branch now contains a first implementation of the per-draw bounded descriptor cache and the helper bindings for ImGui, gamma correction, stretch-rect copies, and MSAA resolve. It has not yet been built or validated on the target GPU. Do not treat successful device creation or shader compilation alone as a successful render test. See [BOUNDED-DESCRIPTORS.md](BOUNDED-DESCRIPTORS.md) for implementation details and validation gates.
+The branch contains per-draw bounded descriptor caches and helper bindings for ImGui, gamma correction, stretch-rect copies, and MSAA resolves. It has not yet been built or validated on the target GPU. Do not treat successful device creation or shader compilation alone as a successful render test. See [BOUNDED-DESCRIPTORS.md](BOUNDED-DESCRIPTORS.md) for implementation details and validation gates.
+
+## GitHub Actions prerequisites
+
+The Linux workflow needs the private shader-asset repository used by `UnleashedRecompLib`. Configure these repository Actions secrets before expecting the build job to run:
+
+- `ASSET_REPO`: private repository in `owner/name` form.
+- `ASSET_REPO_TOKEN`: a token with read-only **Contents** access to that repository.
+
+The initial workflow attempt stopped at the private checkout because `ASSET_REPO_TOKEN` was not configured; dependency installation and compilation were skipped. The workflow now checks both secrets first and emits an actionable error rather than failing inside `actions/checkout`.
 
 ## Build and report
 
