@@ -1,7 +1,6 @@
 diff --git a/shader_common.h b/shader_common.h
 --- a/shader_common.h
 +++ b/shader_common.h
-
 @@ -25,24 +25,17 @@
  
  #ifdef __spirv__
@@ -33,3 +32,10 @@ diff --git a/shader_common.h b/shader_common.h
  #else
  
  #define DEFINE_SHARED_CONSTANTS() \
+
+@@ -178,4 +171,4 @@
+ float4 tfetchTexcoord(uint swappedTexcoords, float4 value, uint semanticIndex)
+ {
+-    return (swappedTexcoords & (1ull << semanticIndex)) != 0 ? value.yxwz : value;
++    return ((semanticIndex & 63u) < 32u && (swappedTexcoords & (1u << (semanticIndex & 31u))) != 0) ? value.yxwz : value;
+ }
