@@ -1508,23 +1508,6 @@ struct BoundedDescriptorFrame
     std::unordered_map<BoundedDescriptorKey, std::array<VkDescriptorSet, 4>, BoundedDescriptorKeyHash> gameCache;
     std::unordered_map<uint64_t, VkDescriptorSet> singleTextureCache;
     std::unordered_map<uint64_t, std::array<VkDescriptorSet, 2>> imguiCache;
-    std::vector<GuestBaseTexture*> heldResources;
-
-    void hold(GuestBaseTexture* resource)
-    {
-        if (resource == nullptr)
-            return;
-        resource->AddRef();
-        heldResources.push_back(resource);
-    }
-
-    void releaseResources()
-    {
-        for (GuestBaseTexture* resource : heldResources)
-            resource->Release();
-        heldResources.clear();
-    }
-
     void initialize(VkDevice vkDevice)
     {
         assert(device == VK_NULL_HANDLE || device == vkDevice);
@@ -1667,7 +1650,7 @@ struct BoundedDescriptorFrame
     void reset()
     {
         // The caller reaches this only after this frame's GPU fence has completed.
-        releaseResources();
+        // ProcBeginCommandList runs deferred resource destruction after this reset.
         gameCache.clear();
         singleTextureCache.clear();
         imguiCache.clear();
@@ -3289,7 +3272,7 @@ static void ProcDrawImGui(const RenderCommand& cmd)
 #ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
                 if (g_vulkan)
                 {
-                    g_boundedDescriptorFrames[g_frame].hold(texture);
+                    
                     if (!BindBoundedImGuiDescriptors(GetBoundedView(texture, TEXTURE_DESCRIPTOR_NULL_TEXTURE_2D)))
                         continue;
                     descriptorIndex = 0;
@@ -4141,7 +4124,7 @@ static void ExecutePendingStretchRectCommands(GuestSurface* renderTarget, GuestS
                     if (g_vulkan)
                     {
                         sourceDescriptorIndex = 0;
-                        g_boundedDescriptorFrames[g_frame].hold(surface);
+                        
                         if (!BindBoundedSingleTexture(GetBoundedView(surface, TEXTURE_DESCRIPTOR_NULL_TEXTURE_2D)))
                             continue;
                     }
@@ -4427,9 +4410,6 @@ static void SetTextureInRenderThread(uint32_t index, GuestTexture* texture)
     g_boundedTextureViews[1][index] = getView(texture3D, TEXTURE_DESCRIPTOR_NULL_TEXTURE_3D);
     g_boundedTextureViews[2][index] = getView(textureCube, TEXTURE_DESCRIPTOR_NULL_TEXTURE_CUBE);
     auto& descriptorFrame = g_boundedDescriptorFrames[g_frame];
-    descriptorFrame.hold(texture2D);
-    descriptorFrame.hold(texture3D);
-    descriptorFrame.hold(textureCube);
 #endif
 }
 
