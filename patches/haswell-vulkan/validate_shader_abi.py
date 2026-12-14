@@ -41,13 +41,13 @@ copy_shaders = {
 }
 for path, resource_type in copy_shaders.items():
     content = read(path)
-    declaration = (
-        f"{resource_type} g_Texture"
-        if "resolve_msaa" not in path
-        else f"{resource_type} g_Texture2DMSDescriptorHeap"
+    descriptor_name = (
+        "g_Texture2DMSDescriptorHeap" if "resolve_msaa" in path
+        else "g_Texture2DDescriptorHeap"
     )
-    if copy_macro not in content or "DescriptorHeap[" not in content:
-        errors.append(f"{path}: descriptor array is not using the bounded-size macro")
+    expected_declaration = f"{resource_type} {descriptor_name}[{copy_macro}]"
+    if expected_declaration not in content:
+        errors.append(f"{path}: missing bounded declaration {expected_declaration}")
     if re.search(r"DescriptorHeap\s*\[\s*\]", content):
         errors.append(f"{path}: unbounded descriptor array remains in the helper shader")
 
@@ -90,6 +90,17 @@ if "-spirv -fvk-use-dx-layout ${HASWELL_VULKAN_SHADER_DEFINES}" not in cmake:
 
 apply_path = "cmake/ApplyHaswellVulkanPatches.cmake"
 require(apply_path, "xenos-bounded-descriptor-arrays.patch", "the bounded Xenos shader patch application")
+
+video_path = "UnleashedRecomp/gpu/video.cpp"
+video = read(video_path)
+for token in (
+    "limits.maxDescriptorSetUniformBuffersDynamic < requiredDynamicUniformBuffers",
+    "limits.maxPerStageDescriptorUniformBuffers < requiredPerStageUniformBuffers",
+    "limits.maxUniformBufferRange < requiredUniformBufferRange",
+    "physicalDeviceProperties.limits.minUniformBufferOffsetAlignment",
+):
+    if token not in video:
+        errors.append(f"{video_path}: missing runtime UBO guard {token}")
 
 if errors:
     print("Haswell shader ABI source checks failed:", file=sys.stderr)
