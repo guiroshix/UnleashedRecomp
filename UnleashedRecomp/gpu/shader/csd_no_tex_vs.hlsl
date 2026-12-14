@@ -1,6 +1,6 @@
 #include "../../../tools/XenosRecomp/XenosRecomp/shader_common.h"
 
-#ifdef __spirv__
+#if defined(__spirv__) && defined(UNLEASHED_RECOMP_HASWELL_VULKAN)
 
 cbuffer VertexShaderConstants : register(b0, space4)
 {
@@ -12,6 +12,11 @@ cbuffer SharedConstants : register(b0, space6)
 {
     DEFINE_SHARED_CONSTANTS();
 };
+
+#elif defined(__spirv__)
+
+#define g_ViewportSize vk::RawBufferLoad<float4>(g_PushConstants.VertexShaderConstants + 2880, 0x10)
+#define g_Z vk::RawBufferLoad<float4>(g_PushConstants.VertexShaderConstants + 3936, 0x10)
 
 #else
 
