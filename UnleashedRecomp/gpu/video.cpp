@@ -1380,6 +1380,7 @@ static std::unique_ptr<RenderPipeline> g_imAdditivePipeline;
 // descriptors. Keep a CPU-side view table and bind complete fixed-size sets per draw.
 static VkImageView g_boundedTextureViews[3][16]{};
 static VkSampler g_boundedSamplerViews[16]{};
+static VkSampler g_boundedDefaultSampler = VK_NULL_HANDLE;
 
 template<typename T>
 static uint64_t BoundedHandleKey(T handle)
@@ -1678,6 +1679,14 @@ struct BoundedDescriptorFrame
 
 static BoundedDescriptorFrame g_boundedDescriptorFrames[NUM_FRAMES];
 
+static void ResetBoundedDescriptorCaches()
+{
+    if (!g_vulkan)
+        return;
+    for (auto& frame : g_boundedDescriptorFrames)
+        frame.reset();
+}
+
 static VkImageView GetBoundedView(const GuestBaseTexture* texture, uint32_t nullIndex)
 {
     if (texture != nullptr && texture->textureView != nullptr)
@@ -1770,7 +1779,7 @@ static bool BindBoundedImGuiDescriptors(VkImageView view)
         layout->descriptorSetLayouts[1]->vk
     };
     std::array<VkDescriptorSet, 2> sets{};
-    const VkSampler sampler = g_boundedSamplerViews[0];
+    const VkSampler sampler = g_boundedDefaultSampler;
     if (!frame.getImGuiSets(view, nullView, sampler, layouts, sets))
         return false;
 
@@ -2010,6 +2019,9 @@ static void CheckSwapChain()
     if (!g_swapChainValid)
     {
         Video::WaitForGPU();
+#ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
+        ResetBoundedDescriptorCaches();
+#endif
         g_backBuffer->framebuffers.clear();
         g_swapChainValid = g_swapChain->resize();
         g_needsResize = g_swapChainValid;
@@ -2055,6 +2067,9 @@ static void BeginCommandList()
                     g_intermediaryBackBufferTextureDescriptorIndex = g_textureDescriptorAllocator.allocate();
 
                 Video::WaitForGPU(); // Fine to wait for GPU, this'll only happen during resize.
+#ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
+                ResetBoundedDescriptorCaches();
+#endif
 
                 g_intermediaryBackBufferTexture = g_device->createTexture(RenderTextureDesc::Texture2D(width, height, 1, BACKBUFFER_FORMAT, RenderTextureFlag::RENDER_TARGET));
                 SetGlobalTextureDescriptor(g_intermediaryBackBufferTextureDescriptorIndex, g_intermediaryBackBufferTexture.get());
@@ -2464,6 +2479,7 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
     SetGlobalSamplerDescriptor(0, sampler.get());
 #ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
     const VkSampler defaultVkSampler = static_cast<plume::VulkanSampler*>(sampler.get())->vk;
+    g_boundedDefaultSampler = defaultVkSampler;
     std::fill(std::begin(g_boundedSamplerViews), std::end(g_boundedSamplerViews), defaultVkSampler);
 #endif
 
