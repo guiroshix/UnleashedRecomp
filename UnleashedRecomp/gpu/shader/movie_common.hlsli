@@ -2,7 +2,7 @@
 
 #include "../../../tools/XenosRecomp/XenosRecomp/shader_common.h"
 
-#ifdef __spirv__
+#if defined(__spirv__) && defined(UNLEASHED_RECOMP_HASWELL_VULKAN)
 
 cbuffer PixelShaderConstants : register(b0, space5)
 {
@@ -26,6 +26,23 @@ cbuffer SharedConstants : register(b0, space6)
 
     DEFINE_SHARED_CONSTANTS();
 };
+
+#elif defined(__spirv__)
+
+#define fZmin vk::RawBufferLoad<float>(g_PushConstants.PixelShaderConstants + 0)
+#define fZmax vk::RawBufferLoad<float>(g_PushConstants.PixelShaderConstants + 16)
+
+#define Tex0_ResourceDescriptorIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 0)
+#define Tex1_ResourceDescriptorIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 4)
+#define Tex2_ResourceDescriptorIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 8)
+#define Tex3_ResourceDescriptorIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 12)
+#define Tex4_ResourceDescriptorIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 16)
+
+#define Tex0_SamplerDescriptorIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 64)
+#define Tex1_SamplerDescriptorIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 68)
+#define Tex2_SamplerDescriptorIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 72)
+#define Tex3_SamplerDescriptorIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 76)
+#define Tex4_SamplerDescriptorIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 80)
 
 #else
 
