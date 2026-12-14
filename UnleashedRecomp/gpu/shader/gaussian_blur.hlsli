@@ -1,6 +1,6 @@
 #include "../../../tools/XenosRecomp/XenosRecomp/shader_common.h"
 
-#ifdef __spirv__
+#if defined(__spirv__) && defined(UNLEASHED_RECOMP_HASWELL_VULKAN)
 
 cbuffer PixelShaderConstants : register(b0, space5)
 {
@@ -17,6 +17,15 @@ cbuffer SharedConstants : register(b0, space6)
 };
 
 #define g_offsets(INDEX) select((INDEX) < 74, g_offsets[min(INDEX, 73)], 0.0)
+
+#elif defined(__spirv__)
+
+#define g_ViewportSize vk::RawBufferLoad<float4>(g_PushConstants.PixelShaderConstants + 384, 0x10)
+#define g_offsets(INDEX) select((INDEX) < 74, vk::RawBufferLoad<float4>(g_PushConstants.PixelShaderConstants + (150 + min(INDEX, 73)) * 16, 0x10), 0.0)
+#define g_weights vk::RawBufferLoad<float4>(g_PushConstants.PixelShaderConstants + 2656, 0x10)
+
+#define s0_Texture2DDescriptorIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 0)
+#define s0_SamplerDescriptorIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 192)
 
 #else
 
