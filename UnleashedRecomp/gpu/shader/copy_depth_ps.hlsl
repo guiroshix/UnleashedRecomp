@@ -1,6 +1,6 @@
 #include "copy_common.hlsli"
 
-Texture2D<float> g_Texture2DDescriptorHeap[] : register(t0, space0);
+Texture2D<float> g_Texture2DDescriptorHeap[UNLEASHED_RECOMP_COPY_DESCRIPTOR_ARRAY_SIZE] : register(t0, space0);
 
 float main(in float4 position : SV_Position) : SV_Depth
 {
