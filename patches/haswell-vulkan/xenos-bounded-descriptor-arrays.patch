@@ -1,7 +1,7 @@
 diff --git a/shader_common.h b/shader_common.h
 --- a/shader_common.h
 +++ b/shader_common.h
-@@ -50,4 +50,15 @@
+@@ -50,4 +50,13 @@
 -Texture2D<float4> g_Texture2DDescriptorHeap[] : register(t0, space0);
 -Texture3D<float4> g_Texture3DDescriptorHeap[] : register(t0, space1);
 -TextureCube<float4> g_TextureCubeDescriptorHeap[] : register(t0, space2);
