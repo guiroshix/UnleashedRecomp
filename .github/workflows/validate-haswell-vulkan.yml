@@ -1,0 +1,51 @@
+name: validate-haswell-vulkan
+
+on:
+  push:
+    branches:
+      - experimental/haswell-bounded-descriptors
+  pull_request:
+    branches:
+      - experimental/haswell-vulkan
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-linux-haswell:
+    name: Build Linux HasVK (opt-in)
+    runs-on: ubuntu-26.04
+    env:
+      LLVM_VERSION: 18
+      CMAKE_PRESET: linux-debug
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Checkout Private Repository
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ secrets.ASSET_REPO }}
+          token: ${{ secrets.ASSET_REPO_TOKEN }}
+          path: ./private
+
+      - name: Install Dependencies
+        run: |
+          sudo apt update
+          sudo apt install -y ninja-build llvm-${{ env.LLVM_VERSION }}-dev libgtk-3-dev libasound2-dev libpulse-dev libpipewire-0.3-dev
+
+      - name: Prepare Project
+        run: cp ./private/* ./UnleashedRecompLib/private
+
+      - name: Configure HasVK Build
+        run: >-
+          cmake . --preset ${{ env.CMAKE_PRESET }}
+          -DUNLEASHED_RECOMP_HASWELL_VULKAN=ON
+          -DSDL2MIXER_VORBIS=VORBISFILE
+
+      - name: Build HasVK Target
+        run: cmake --build ./out/build/${{ env.CMAKE_PRESET }} --target UnleashedRecomp
