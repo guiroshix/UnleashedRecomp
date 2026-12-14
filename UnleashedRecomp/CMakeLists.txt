@@ -345,6 +345,10 @@ else()
     add_executable(UnleashedRecomp ${UNLEASHED_RECOMP_CXX_SOURCES})
 endif()
 
+if (UNLEASHED_RECOMP_HASWELL_VULKAN)
+    target_compile_definitions(UnleashedRecomp PRIVATE UNLEASHED_RECOMP_HASWELL_VULKAN=1)
+endif()
+
 if (UNLEASHED_RECOMP_FLATPAK)
     target_compile_definitions(UnleashedRecomp PRIVATE 
         "UNLEASHED_RECOMP_FLATPAK"
