@@ -424,6 +424,12 @@ target_precompile_headers(UnleashedRecomp PUBLIC ${UNLEASHED_RECOMP_PRECOMPILED_
 function(compile_shader FILE_PATH TARGET_NAME)
     set(FILE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/gpu/shader/${FILE_PATH}.hlsl)
     cmake_path(GET FILE_PATH STEM VARIABLE_NAME)
+
+    set(HASWELL_VULKAN_SHADER_DEFINES)
+    if (UNLEASHED_RECOMP_HASWELL_VULKAN)
+        list(APPEND HASWELL_VULKAN_SHADER_DEFINES -DUNLEASHED_RECOMP_HASWELL_VULKAN=1)
+    endif()
+
     if (UNLEASHED_RECOMP_D3D12)
         add_custom_command(
             OUTPUT ${FILE_PATH}.dxil.h
@@ -434,7 +440,7 @@ function(compile_shader FILE_PATH TARGET_NAME)
     endif()
     add_custom_command(
         OUTPUT ${FILE_PATH}.spirv.h
-        COMMAND ${DIRECTX_DXC_TOOL} -T ${TARGET_NAME} -HV 2021 -all-resources-bound -spirv -fvk-use-dx-layout ${ARGN} -Fh ${FILE_PATH}.spirv.h ${FILE_PATH} -Vn g_${VARIABLE_NAME}_spirv
+        COMMAND ${DIRECTX_DXC_TOOL} -T ${TARGET_NAME} -HV 2021 -all-resources-bound -spirv -fvk-use-dx-layout ${HASWELL_VULKAN_SHADER_DEFINES} ${ARGN} -Fh ${FILE_PATH}.spirv.h ${FILE_PATH} -Vn g_${VARIABLE_NAME}_spirv
         DEPENDS ${FILE_PATH}
     )
     target_sources(UnleashedRecomp PRIVATE ${FILE_PATH}.spirv.h)
