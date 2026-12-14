@@ -1,6 +1,8 @@
 #include "video.h"
 
+#ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
 #include <plume_vulkan.h>
+#endif
 
 #include "imgui/imgui_common.h"
 #include "imgui/imgui_snapshot.h"
@@ -156,7 +158,11 @@ struct UploadAllocation
     const RenderBuffer* buffer;
     uint64_t offset;
     uint8_t* memory;
+#ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
     uint32_t bufferIndex;
+#else
+    uint64_t deviceAddress;
+#endif
 };
 
 struct SharedConstants
@@ -460,7 +466,11 @@ struct UploadBuffer
     static constexpr size_t SIZE = 16 * 1024 * 1024;
 
     std::unique_ptr<RenderBuffer> buffer;
+#ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
     std::unique_ptr<RenderDescriptorSet> constantBufferDescriptorSets[3];
+#else
+    uint64_t deviceAddress = 0;
+#endif
     uint8_t* memory = nullptr;
 };
 
@@ -491,6 +501,7 @@ struct UploadAllocator
             buffer.buffer = g_device->createBuffer(RenderBufferDesc::UploadBuffer(UploadBuffer::SIZE, RenderBufferFlag::CONSTANT | RenderBufferFlag::VERTEX | RenderBufferFlag::INDEX));
             buffer.memory = reinterpret_cast<uint8_t*>(buffer.buffer->map());
 
+#ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
             if (g_vulkan)
             {
                 RenderDescriptorSetBuilder descriptorSetBuilder;
@@ -511,12 +522,19 @@ struct UploadAllocator
                     buffer.constantBufferDescriptorSets[i]->setBuffer(0, buffer.buffer.get(), constantBufferSizes[i]);
                 }
             }
+#else
+            buffer.deviceAddress = buffer.buffer->getDeviceAddress();
+#endif
         }
         
         auto ref = buffer.buffer->at(offset);
         offset += size;
 
+#ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
         return { ref.ref, ref.offset, buffer.memory + ref.offset, index };
+#else
+        return { ref.ref, ref.offset, buffer.memory + ref.offset, buffer.deviceAddress + ref.offset };
+#endif
     }
 
     template<bool TByteSwap, typename T>
@@ -1651,6 +1669,7 @@ static void BeginCommandList()
     commandList->setGraphicsDescriptorSet(g_textureDescriptorSet.get(), 2);
     commandList->setGraphicsDescriptorSet(g_samplerDescriptorSet.get(), 3);
 
+#ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
     // A Vulkan command buffer starts with no descriptor bindings. Re-upload
     // and bind the current constant groups even when the game did not rewrite
     // them since the previous frame.
@@ -1660,6 +1679,7 @@ static void BeginCommandList()
         g_dirtyStates.pixelShaderConstants = true;
         g_dirtyStates.sharedConstants = true;
     }
+#endif
 
     g_readyForCommands = true;
     g_readyForCommands.notify_one();
@@ -1992,6 +2012,7 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
 
     pipelineLayoutBuilder.addDescriptorSet(descriptorSetBuilder);
 
+#ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
     if (g_vulkan)
     {
         descriptorSetBuilder.begin();
@@ -2013,6 +2034,19 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
         pipelineLayoutBuilder.addRootDescriptor(2, 4, RenderRootDescriptorType::CONSTANT_BUFFER);
         pipelineLayoutBuilder.addPushConstant(3, 4, 4, RenderShaderStageFlag::PIXEL); // For copy/resolve shaders.
     }
+#else
+    if (g_vulkan)
+    {
+        pipelineLayoutBuilder.addPushConstant(0, 4, 24, RenderShaderStageFlag::VERTEX | RenderShaderStageFlag::PIXEL);
+    }
+    else
+    {
+        pipelineLayoutBuilder.addRootDescriptor(0, 4, RenderRootDescriptorType::CONSTANT_BUFFER);
+        pipelineLayoutBuilder.addRootDescriptor(1, 4, RenderRootDescriptorType::CONSTANT_BUFFER);
+        pipelineLayoutBuilder.addRootDescriptor(2, 4, RenderRootDescriptorType::CONSTANT_BUFFER);
+        pipelineLayoutBuilder.addPushConstant(3, 4, 4, RenderShaderStageFlag::PIXEL); // For copy/resolve shaders.
+    }
+#endif
     pipelineLayoutBuilder.end();
     
     g_pipelineLayout = pipelineLayoutBuilder.create(g_device.get());
@@ -2930,6 +2964,7 @@ static void SetRootDescriptor(const UploadAllocation& allocation, size_t index)
 {
     auto& commandList = g_commandLists[g_frame];
 
+#ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
     if (g_vulkan)
     {
         auto& uploadBuffer = g_uploadAllocators[g_frame].buffers[allocation.bufferIndex];
@@ -2953,6 +2988,12 @@ static void SetRootDescriptor(const UploadAllocation& allocation, size_t index)
     {
         commandList->setGraphicsRootDescriptor(allocation.buffer->at(allocation.offset), index);
     }
+#else
+    if (g_vulkan)
+        commandList->setGraphicsPushConstants(0, &allocation.deviceAddress, 8 * index, 8);
+    else
+        commandList->setGraphicsRootDescriptor(allocation.buffer->at(allocation.offset), index);
+#endif
 }
 
 static void ProcExecuteCommandList(const RenderCommand& cmd)
