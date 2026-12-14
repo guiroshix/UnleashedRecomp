@@ -1,0 +1,64 @@
+name: validate-haswell-vulkan
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches:
+      - experimental/haswell-vulkan
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-linux-haswell:
+    name: Build Linux HasVK (opt-in)
+    runs-on: ubuntu-latest
+    env:
+      LLVM_VERSION: 18
+      CMAKE_PRESET: linux-debug
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Validate Haswell shader ABI source contract
+        run: python3 patches/haswell-vulkan/validate_shader_abi.py
+
+      - name: Validate private asset credentials
+        env:
+          ASSET_REPO: ${{ secrets.ASSET_REPO }}
+          ASSET_REPO_TOKEN: ${{ secrets.ASSET_REPO_TOKEN }}
+        shell: bash
+        run: |
+          if [[ -z "${ASSET_REPO}" || -z "${ASSET_REPO_TOKEN}" ]]; then
+            echo "::error::Missing required repository Actions secrets: ASSET_REPO and/or ASSET_REPO_TOKEN."
+            echo "::error::Set ASSET_REPO to the private asset repository (owner/name) and ASSET_REPO_TOKEN to a token with read-only Contents access."
+            exit 1
+          fi
+
+      - name: Checkout Private Repository
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ secrets.ASSET_REPO }}
+          token: ${{ secrets.ASSET_REPO_TOKEN }}
+          path: ./private
+
+      - name: Install Dependencies
+        run: |
+          sudo apt update
+          sudo apt install -y ninja-build llvm-${{ env.LLVM_VERSION }}-dev libgtk-3-dev libasound2-dev libpulse-dev libpipewire-0.3-dev
+
+      - name: Prepare Project
+        run: cp ./private/* ./UnleashedRecompLib/private
+
+      - name: Configure HasVK Build
+        run: >-
+          cmake . --preset ${{ env.CMAKE_PRESET }}
+          -DUNLEASHED_RECOMP_HASWELL_VULKAN=ON
+          -DSDL2MIXER_VORBIS=VORBISFILE
+
+      - name: Build HasVK Target
+        run: cmake --build ./out/build/${{ env.CMAKE_PRESET }} --target UnleashedRecomp
