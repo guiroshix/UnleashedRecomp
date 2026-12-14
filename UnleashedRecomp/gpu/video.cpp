@@ -4422,7 +4422,7 @@ static void SetSurface(uint32_t index, GuestSurface* surface)
     SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.textureCubeIndices[index], uint32_t(TEXTURE_DESCRIPTOR_NULL_TEXTURE_CUBE));
 #ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
     g_boundedTextureViews[0][index] = static_cast<plume::VulkanTextureView*>(surface->textureView.get())->vk;
-    g_boundedDescriptorFrames[g_frame].hold(surface);
+    
     g_boundedTextureViews[1][index] = static_cast<plume::VulkanTextureView*>(g_blankTextureViews[TEXTURE_DESCRIPTOR_NULL_TEXTURE_3D].get())->vk;
     g_boundedTextureViews[2][index] = static_cast<plume::VulkanTextureView*>(g_blankTextureViews[TEXTURE_DESCRIPTOR_NULL_TEXTURE_CUBE].get())->vk;
 #endif
