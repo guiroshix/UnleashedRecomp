@@ -36,6 +36,9 @@
 #include <sdl_listener.h>
 #include <xxHashMap.h>
 #include <os/process.h>
+#include <array>
+#include <unordered_map>
+#include <type_traits>
 
 #if defined(ASYNC_PSO_DEBUG) || defined(PSO_CACHING)
 #include <magic_enum/magic_enum.hpp>
@@ -1358,13 +1361,419 @@ static bool DetectWine()
 }
 #endif
 
+#ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
+static constexpr size_t TEXTURE_DESCRIPTOR_SIZE = 16;
+static constexpr size_t SAMPLER_DESCRIPTOR_SIZE = 16;
+#else
 static constexpr size_t TEXTURE_DESCRIPTOR_SIZE = 65536;
 static constexpr size_t SAMPLER_DESCRIPTOR_SIZE = 1024;
+#endif
 
 static std::unique_ptr<GuestTexture> g_imFontTexture;
 static std::unique_ptr<RenderPipelineLayout> g_imPipelineLayout;
 static std::unique_ptr<RenderPipeline> g_imPipeline;
 static std::unique_ptr<RenderPipeline> g_imAdditivePipeline;
+
+
+#ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
+// HasVK has no runtime descriptor arrays, descriptor indexing or partially-bound
+// descriptors. Keep a CPU-side view table and bind complete fixed-size sets per draw.
+static VkImageView g_boundedTextureViews[3][16]{};
+static VkSampler g_boundedSamplerViews[16]{};
+
+template<typename T>
+static uint64_t BoundedHandleKey(T handle)
+{
+    if constexpr (std::is_pointer_v<T>)
+        return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(handle));
+    else
+        return static_cast<uint64_t>(handle);
+}
+
+struct BoundedDescriptorKey
+{
+    std::array<uint64_t, 64> handles{};
+    bool operator==(const BoundedDescriptorKey&) const = default;
+};
+
+struct BoundedDescriptorKeyHash
+{
+    size_t operator()(const BoundedDescriptorKey& key) const noexcept
+    {
+        size_t value = 1469598103934665603ull;
+        for (const auto handle : key.handles)
+            value = (value ^ std::hash<uint64_t>{}(handle)) * 1099511628211ull;
+        return value;
+    }
+};
+
+struct BoundedDescriptorPoolSet
+{
+    VkDevice device = VK_NULL_HANDLE;
+    uint32_t maxSets = 0;
+    uint32_t sampledImageCount = 0;
+    uint32_t samplerCount = 0;
+    std::vector<VkDescriptorPool> pools;
+    size_t currentPool = 0;
+
+    void initialize(VkDevice vkDevice, uint32_t setCapacity, uint32_t imageCapacity, uint32_t samplerCapacity)
+    {
+        device = vkDevice;
+        maxSets = setCapacity;
+        sampledImageCount = imageCapacity;
+        samplerCount = samplerCapacity;
+    }
+
+    VkDescriptorPool makePool()
+    {
+        VkDescriptorPoolSize sizes[2]{};
+        uint32_t count = 0;
+        if (sampledImageCount)
+            sizes[count++] = { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, sampledImageCount };
+        if (samplerCount)
+            sizes[count++] = { VK_DESCRIPTOR_TYPE_SAMPLER, samplerCount };
+
+        VkDescriptorPoolCreateInfo info{};
+        info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+        info.maxSets = maxSets;
+        info.poolSizeCount = count;
+        info.pPoolSizes = sizes;
+
+        VkDescriptorPool pool = VK_NULL_HANDLE;
+        const VkResult result = vkCreateDescriptorPool(device, &info, nullptr, &pool);
+        if (result != VK_SUCCESS)
+        {
+            fprintf(stderr, "Haswell Vulkan: descriptor-pool creation failed (%d)\n", int(result));
+            return VK_NULL_HANDLE;
+        }
+        return pool;
+    }
+
+    bool allocate(const VkDescriptorSetLayout* layouts, uint32_t count, VkDescriptorSet* sets)
+    {
+        for (;;)
+        {
+            if (currentPool >= pools.size())
+            {
+                VkDescriptorPool pool = makePool();
+                if (pool == VK_NULL_HANDLE)
+                    return false;
+                pools.emplace_back(pool);
+            }
+
+            VkDescriptorSetAllocateInfo info{};
+            info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+            info.descriptorPool = pools[currentPool];
+            info.descriptorSetCount = count;
+            info.pSetLayouts = layouts;
+            const VkResult result = vkAllocateDescriptorSets(device, &info, sets);
+            if (result == VK_SUCCESS)
+                return true;
+
+            if (result != VK_ERROR_OUT_OF_POOL_MEMORY && result != VK_ERROR_FRAGMENTED_POOL)
+            {
+                fprintf(stderr, "Haswell Vulkan: descriptor-set allocation failed (%d)\n", int(result));
+                return false;
+            }
+            ++currentPool;
+        }
+    }
+
+    void reset()
+    {
+        for (const auto pool : pools)
+        {
+            const VkResult result = vkResetDescriptorPool(device, pool, 0);
+            if (result != VK_SUCCESS)
+                fprintf(stderr, "Haswell Vulkan: descriptor-pool reset failed (%d)\n", int(result));
+        }
+        currentPool = 0;
+    }
+
+    ~BoundedDescriptorPoolSet()
+    {
+        for (const auto pool : pools)
+            vkDestroyDescriptorPool(device, pool, nullptr);
+    }
+};
+
+struct BoundedDescriptorFrame
+{
+    VkDevice device = VK_NULL_HANDLE;
+    BoundedDescriptorPoolSet gamePools;
+    BoundedDescriptorPoolSet singleTexturePools;
+    BoundedDescriptorPoolSet imguiPools;
+
+    std::unordered_map<BoundedDescriptorKey, std::array<VkDescriptorSet, 4>, BoundedDescriptorKeyHash> gameCache;
+    std::unordered_map<uint64_t, VkDescriptorSet> singleTextureCache;
+    std::unordered_map<uint64_t, std::array<VkDescriptorSet, 2>> imguiCache;
+
+    void initialize(VkDevice vkDevice)
+    {
+        assert(device == VK_NULL_HANDLE || device == vkDevice);
+        if (device != VK_NULL_HANDLE)
+            return;
+        device = vkDevice;
+        // 64 cached game draws per pool, plus a little headroom.
+        gamePools.initialize(device, 256, 3 * 16 * 64, 16 * 64);
+        singleTexturePools.initialize(device, 64, 16 * 64, 0);
+        imguiPools.initialize(device, 128, 16 * 64, 16 * 64);
+    }
+
+    bool getGameSets(
+        const BoundedDescriptorKey& key,
+        const VkDescriptorSetLayout* layouts,
+        const std::array<VkImageView, 48>& views,
+        const std::array<VkSampler, 16>& samplers,
+        std::array<VkDescriptorSet, 4>& result)
+    {
+        const auto found = gameCache.find(key);
+        if (found != gameCache.end())
+        {
+            result = found->second;
+            return true;
+        }
+        if (!gamePools.allocate(layouts, 4, result.data()))
+            return false;
+
+        std::array<std::array<VkDescriptorImageInfo, 16>, 3> imageInfos{};
+        std::array<VkDescriptorImageInfo, 16> samplerInfos{};
+        VkWriteDescriptorSet writes[4]{};
+        for (uint32_t set = 0; set < 3; ++set)
+        {
+            for (uint32_t index = 0; index < 16; ++index)
+            {
+                imageInfos[set][index] = {};
+                imageInfos[set][index].imageView = views[set * 16 + index];
+                imageInfos[set][index].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            }
+            writes[set].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[set].dstSet = result[set];
+            writes[set].dstBinding = 0;
+            writes[set].descriptorCount = 16;
+            writes[set].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+            writes[set].pImageInfo = imageInfos[set].data();
+        }
+
+        for (uint32_t index = 0; index < 16; ++index)
+        {
+            samplerInfos[index] = {};
+            samplerInfos[index].sampler = samplers[index];
+        }
+        writes[3].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[3].dstSet = result[3];
+        writes[3].dstBinding = 0;
+        writes[3].descriptorCount = 16;
+        writes[3].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
+        writes[3].pImageInfo = samplerInfos.data();
+
+        vkUpdateDescriptorSets(device, 4, writes, 0, nullptr);
+        gameCache.emplace(key, result);
+        return true;
+    }
+
+    bool getSingleTextureSet(VkImageView view, VkImageView nullView,
+                             VkDescriptorSetLayout layout, VkDescriptorSet& result)
+    {
+        const uint64_t key = BoundedHandleKey(view);
+        const auto found = singleTextureCache.find(key);
+        if (found != singleTextureCache.end())
+        {
+            result = found->second;
+            return true;
+        }
+        if (!singleTexturePools.allocate(&layout, 1, &result))
+            return false;
+
+        std::array<VkDescriptorImageInfo, 16> infos{};
+        for (uint32_t index = 0; index < 16; ++index)
+        {
+            infos[index] = {};
+            infos[index].imageView = index == 0 ? view : nullView;
+            infos[index].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        }
+        VkWriteDescriptorSet write{};
+        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        write.dstSet = result;
+        write.dstBinding = 0;
+        write.descriptorCount = 16;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+        write.pImageInfo = infos.data();
+        vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+        singleTextureCache.emplace(key, result);
+        return true;
+    }
+
+    bool getImGuiSets(VkImageView view, VkImageView nullView, VkSampler sampler,
+                      const VkDescriptorSetLayout* layouts, std::array<VkDescriptorSet, 2>& result)
+    {
+        const uint64_t key = BoundedHandleKey(view);
+        const auto found = imguiCache.find(key);
+        if (found != imguiCache.end())
+        {
+            result = found->second;
+            return true;
+        }
+        if (!imguiPools.allocate(layouts, 2, result.data()))
+            return false;
+
+        std::array<VkDescriptorImageInfo, 16> imageInfos{};
+        std::array<VkDescriptorImageInfo, 16> samplerInfos{};
+        for (uint32_t index = 0; index < 16; ++index)
+        {
+            imageInfos[index] = {};
+            imageInfos[index].imageView = index == 0 ? view : nullView;
+            imageInfos[index].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            samplerInfos[index] = {};
+            samplerInfos[index].sampler = sampler;
+        }
+
+        VkWriteDescriptorSet writes[2]{};
+        writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[0].dstSet = result[0];
+        writes[0].dstBinding = 0;
+        writes[0].descriptorCount = 16;
+        writes[0].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+        writes[0].pImageInfo = imageInfos.data();
+        writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[1].dstSet = result[1];
+        writes[1].dstBinding = 0;
+        writes[1].descriptorCount = 16;
+        writes[1].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
+        writes[1].pImageInfo = samplerInfos.data();
+        vkUpdateDescriptorSets(device, 2, writes, 0, nullptr);
+
+        imguiCache.emplace(key, result);
+        return true;
+    }
+
+    void reset()
+    {
+        gameCache.clear();
+        singleTextureCache.clear();
+        imguiCache.clear();
+        gamePools.reset();
+        singleTexturePools.reset();
+        imguiPools.reset();
+    }
+};
+
+static BoundedDescriptorFrame g_boundedDescriptorFrames[NUM_FRAMES];
+
+static VkImageView GetBoundedView(const GuestBaseTexture* texture, uint32_t nullIndex)
+{
+    if (texture != nullptr && texture->textureView != nullptr)
+        return static_cast<const plume::VulkanTextureView*>(texture->textureView.get())->vk;
+    if (texture != nullptr && texture->texture != nullptr)
+        return static_cast<const plume::VulkanTexture*>(texture->texture)->imageView;
+    return static_cast<const plume::VulkanTextureView*>(g_blankTextureViews[nullIndex].get())->vk;
+}
+
+static VkImageView GetBoundedView(const RenderTexture* texture)
+{
+    if (texture != nullptr)
+        return static_cast<const plume::VulkanTexture*>(texture)->imageView;
+    return static_cast<const plume::VulkanTextureView*>(g_blankTextureViews[TEXTURE_DESCRIPTOR_NULL_TEXTURE_2D].get())->vk;
+}
+
+static bool BindBoundedGameDescriptors()
+{
+    if (!g_vulkan)
+        return true;
+
+    auto* device = static_cast<plume::VulkanDevice*>(g_device.get());
+    auto* layout = static_cast<plume::VulkanPipelineLayout*>(g_pipelineLayout.get());
+    auto& frame = g_boundedDescriptorFrames[g_frame];
+    frame.initialize(device->vk);
+
+    std::array<VkImageView, 48> views{};
+    std::array<VkSampler, 16> samplers{};
+    BoundedDescriptorKey key{};
+    for (uint32_t index = 0; index < 16; ++index)
+    {
+        views[index] = g_boundedTextureViews[0][index];
+        views[16 + index] = g_boundedTextureViews[1][index];
+        views[32 + index] = g_boundedTextureViews[2][index];
+        samplers[index] = g_boundedSamplerViews[index];
+
+        key.handles[index] = BoundedHandleKey(views[index]);
+        key.handles[16 + index] = BoundedHandleKey(views[16 + index]);
+        key.handles[32 + index] = BoundedHandleKey(views[32 + index]);
+        key.handles[48 + index] = BoundedHandleKey(samplers[index]);
+    }
+
+    VkDescriptorSetLayout layouts[4]{};
+    for (uint32_t index = 0; index < 4; ++index)
+        layouts[index] = layout->descriptorSetLayouts[index]->vk;
+
+    std::array<VkDescriptorSet, 4> sets{};
+    if (!frame.getGameSets(key, layouts, views, samplers, sets))
+        return false;
+
+    auto* commandList = static_cast<plume::VulkanCommandList*>(g_commandLists[g_frame].get());
+    vkCmdBindDescriptorSets(commandList->vk, VK_PIPELINE_BIND_POINT_GRAPHICS, layout->vk,
+        0, uint32_t(sets.size()), sets.data(), 0, nullptr);
+    return true;
+}
+
+static bool BindBoundedSingleTexture(VkImageView view)
+{
+    if (!g_vulkan)
+        return true;
+
+    auto* device = static_cast<plume::VulkanDevice*>(g_device.get());
+    auto* layout = static_cast<plume::VulkanPipelineLayout*>(g_pipelineLayout.get());
+    auto& frame = g_boundedDescriptorFrames[g_frame];
+    frame.initialize(device->vk);
+    const VkImageView nullView = GetBoundedView(nullptr, TEXTURE_DESCRIPTOR_NULL_TEXTURE_2D);
+
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    if (!frame.getSingleTextureSet(view, nullView, layout->descriptorSetLayouts[0]->vk, set))
+        return false;
+
+    auto* commandList = static_cast<plume::VulkanCommandList*>(g_commandLists[g_frame].get());
+    vkCmdBindDescriptorSets(commandList->vk, VK_PIPELINE_BIND_POINT_GRAPHICS, layout->vk, 0, 1, &set, 0, nullptr);
+    return true;
+}
+
+static bool BindBoundedImGuiDescriptors(VkImageView view)
+{
+    if (!g_vulkan)
+        return true;
+
+    auto* device = static_cast<plume::VulkanDevice*>(g_device.get());
+    auto* layout = static_cast<plume::VulkanPipelineLayout*>(g_imPipelineLayout.get());
+    auto& frame = g_boundedDescriptorFrames[g_frame];
+    frame.initialize(device->vk);
+
+    const VkImageView nullView = GetBoundedView(nullptr, TEXTURE_DESCRIPTOR_NULL_TEXTURE_2D);
+    VkDescriptorSetLayout layouts[2] = {
+        layout->descriptorSetLayouts[0]->vk,
+        layout->descriptorSetLayouts[1]->vk
+    };
+    std::array<VkDescriptorSet, 2> sets{};
+    const VkSampler sampler = g_boundedSamplerViews[0];
+    if (!frame.getImGuiSets(view, nullView, sampler, layouts, sets))
+        return false;
+
+    auto* commandList = static_cast<plume::VulkanCommandList*>(g_commandLists[g_frame].get());
+    vkCmdBindDescriptorSets(commandList->vk, VK_PIPELINE_BIND_POINT_GRAPHICS, layout->vk,
+        0, uint32_t(sets.size()), sets.data(), 0, nullptr);
+    return true;
+}
+#endif
+
+static void SetGlobalTextureDescriptor(uint32_t index, const RenderTexture* texture, const RenderTextureView* view = nullptr)
+{
+    if (index < TEXTURE_DESCRIPTOR_SIZE)
+        g_textureDescriptorSet->setTexture(index, texture, RenderTextureLayout::SHADER_READ, view);
+}
+
+static void SetGlobalSamplerDescriptor(uint32_t index, const RenderSampler* sampler)
+{
+    if (index < SAMPLER_DESCRIPTOR_SIZE)
+        g_samplerDescriptorSet->setSampler(index, sampler);
+}
 
 template<typename T>
 static void ExecuteCopyCommandList(const T& function)
@@ -1490,7 +1899,7 @@ static void CreateImGuiBackend()
     g_imFontTexture->textureView = g_imFontTexture->texture->createTextureView(textureViewDesc);
 
     g_imFontTexture->descriptorIndex = g_textureDescriptorAllocator.allocate();
-    g_textureDescriptorSet->setTexture(g_imFontTexture->descriptorIndex, g_imFontTexture->texture, RenderTextureLayout::SHADER_READ, g_imFontTexture->textureView.get());
+    SetGlobalTextureDescriptor(g_imFontTexture->descriptorIndex, g_imFontTexture->texture, g_imFontTexture->textureView.get());
 #endif
 
     io.Fonts->SetTexID(g_imFontTexture.get());
@@ -1501,12 +1910,20 @@ static void CreateImGuiBackend()
     RenderDescriptorSetBuilder descriptorSetBuilder;
     descriptorSetBuilder.begin();
     descriptorSetBuilder.addTexture(0, TEXTURE_DESCRIPTOR_SIZE);
+#ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
+    descriptorSetBuilder.end();
+#else
     descriptorSetBuilder.end(true, TEXTURE_DESCRIPTOR_SIZE);
+#endif
     pipelineLayoutBuilder.addDescriptorSet(descriptorSetBuilder);
 
     descriptorSetBuilder.begin();
     descriptorSetBuilder.addSampler(0, SAMPLER_DESCRIPTOR_SIZE);
+#ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
+    descriptorSetBuilder.end();
+#else
     descriptorSetBuilder.end(true, SAMPLER_DESCRIPTOR_SIZE);
+#endif
     pipelineLayoutBuilder.addDescriptorSet(descriptorSetBuilder);
 
     pipelineLayoutBuilder.addPushConstant(0, 2, sizeof(ImGuiPushConstants), RenderShaderStageFlag::VERTEX | RenderShaderStageFlag::PIXEL);
@@ -1622,7 +2039,7 @@ static void BeginCommandList()
                 Video::WaitForGPU(); // Fine to wait for GPU, this'll only happen during resize.
 
                 g_intermediaryBackBufferTexture = g_device->createTexture(RenderTextureDesc::Texture2D(width, height, 1, BACKBUFFER_FORMAT, RenderTextureFlag::RENDER_TARGET));
-                g_textureDescriptorSet->setTexture(g_intermediaryBackBufferTextureDescriptorIndex, g_intermediaryBackBufferTexture.get(), RenderTextureLayout::SHADER_READ);
+                SetGlobalTextureDescriptor(g_intermediaryBackBufferTextureDescriptorIndex, g_intermediaryBackBufferTexture.get());
 
                 g_intermediaryBackBufferTextureWidth = width;
                 g_intermediaryBackBufferTextureHeight = height;
@@ -1649,6 +2066,11 @@ static void BeginCommandList()
         g_sharedConstants.texture2DIndices[i] = TEXTURE_DESCRIPTOR_NULL_TEXTURE_2D;
         g_sharedConstants.texture3DIndices[i] = TEXTURE_DESCRIPTOR_NULL_TEXTURE_3D;
         g_sharedConstants.textureCubeIndices[i] = TEXTURE_DESCRIPTOR_NULL_TEXTURE_CUBE;
+#ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
+        g_boundedTextureViews[0][i] = static_cast<plume::VulkanTextureView*>(g_blankTextureViews[TEXTURE_DESCRIPTOR_NULL_TEXTURE_2D].get())->vk;
+        g_boundedTextureViews[1][i] = static_cast<plume::VulkanTextureView*>(g_blankTextureViews[TEXTURE_DESCRIPTOR_NULL_TEXTURE_3D].get())->vk;
+        g_boundedTextureViews[2][i] = static_cast<plume::VulkanTextureView*>(g_blankTextureViews[TEXTURE_DESCRIPTOR_NULL_TEXTURE_CUBE].get())->vk;
+#endif
     }
 
     memset(g_textures, 0, sizeof(g_textures));
@@ -1664,10 +2086,15 @@ static void BeginCommandList()
     commandList->resetQueryPool(g_queryPools[g_frame].get(), 0, NUM_QUERIES);
     commandList->writeTimestamp(g_queryPools[g_frame].get(), 0);
     commandList->setGraphicsPipelineLayout(g_pipelineLayout.get());
-    commandList->setGraphicsDescriptorSet(g_textureDescriptorSet.get(), 0);
-    commandList->setGraphicsDescriptorSet(g_textureDescriptorSet.get(), 1);
-    commandList->setGraphicsDescriptorSet(g_textureDescriptorSet.get(), 2);
-    commandList->setGraphicsDescriptorSet(g_samplerDescriptorSet.get(), 3);
+#ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
+    if (!g_vulkan)
+#endif
+    {
+        commandList->setGraphicsDescriptorSet(g_textureDescriptorSet.get(), 0);
+        commandList->setGraphicsDescriptorSet(g_textureDescriptorSet.get(), 1);
+        commandList->setGraphicsDescriptorSet(g_textureDescriptorSet.get(), 2);
+        commandList->setGraphicsDescriptorSet(g_samplerDescriptorSet.get(), 3);
+    }
 
 #ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
     // A Vulkan command buffer starts with no descriptor bindings. Re-upload
@@ -1943,7 +2370,11 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
     RenderDescriptorSetBuilder descriptorSetBuilder;
     descriptorSetBuilder.begin();
     descriptorSetBuilder.addTexture(0, TEXTURE_DESCRIPTOR_SIZE);
+#ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
+    descriptorSetBuilder.end();
+#else
     descriptorSetBuilder.end(true, TEXTURE_DESCRIPTOR_SIZE);
+#endif
     
     g_textureDescriptorSet = descriptorSetBuilder.create(g_device.get());
     
@@ -1993,7 +2424,7 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
         texture = g_device->createTexture(desc);
         textureView = texture->createTextureView(viewDesc);
 
-        g_textureDescriptorSet->setTexture(i, texture.get(), RenderTextureLayout::SHADER_READ, textureView.get());
+        SetGlobalTextureDescriptor(uint32_t(i), texture.get(), textureView.get());
     }
 
     pipelineLayoutBuilder.addDescriptorSet(descriptorSetBuilder);
@@ -2002,13 +2433,21 @@ bool Video::CreateHostDevice(const char *sdlVideoDriver, bool graphicsApiRetry)
     
     descriptorSetBuilder.begin();
     descriptorSetBuilder.addSampler(0, SAMPLER_DESCRIPTOR_SIZE);
+#ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
+    descriptorSetBuilder.end();
+#else
     descriptorSetBuilder.end(true, SAMPLER_DESCRIPTOR_SIZE);
+#endif
     
     g_samplerDescriptorSet = descriptorSetBuilder.create(g_device.get());
     auto& [descriptorIndex, sampler] = g_samplerStates[XXH3_64bits(&g_samplerDescs[0], sizeof(RenderSamplerDesc))];
     descriptorIndex = 1;
     sampler = g_device->createSampler(g_samplerDescs[0]);
-    g_samplerDescriptorSet->setSampler(0, sampler.get());
+    SetGlobalSamplerDescriptor(0, sampler.get());
+#ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
+    const VkSampler defaultVkSampler = static_cast<plume::VulkanSampler*>(sampler.get())->vk;
+    std::fill(std::begin(g_boundedSamplerViews), std::end(g_boundedSamplerViews), defaultVkSampler);
+#endif
 
     pipelineLayoutBuilder.addDescriptorSet(descriptorSetBuilder);
 
@@ -2705,8 +3144,13 @@ static void ProcDrawImGui(const RenderCommand& cmd)
 
     commandList->setGraphicsPipelineLayout(g_imPipelineLayout.get());
     commandList->setPipeline(pipeline);
-    commandList->setGraphicsDescriptorSet(g_textureDescriptorSet.get(), 0);
-    commandList->setGraphicsDescriptorSet(g_samplerDescriptorSet.get(), 1);
+#ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
+    if (!g_vulkan)
+#endif
+    {
+        commandList->setGraphicsDescriptorSet(g_textureDescriptorSet.get(), 0);
+        commandList->setGraphicsDescriptorSet(g_samplerDescriptorSet.get(), 1);
+    }
 
     auto& drawData = *ImGui::GetDrawData();
     commandList->setViewports(RenderViewport(drawData.DisplayPos.x, drawData.DisplayPos.y, drawData.DisplaySize.x, drawData.DisplaySize.y));
@@ -2800,24 +3244,29 @@ static void ProcDrawImGui(const RenderCommand& cmd)
                     continue;
 
                 auto texture = reinterpret_cast<GuestTexture*>(drawCmd.TextureId);
-                uint32_t descriptorIndex = TEXTURE_DESCRIPTOR_NULL_TEXTURE_2D;
-                if (texture != nullptr)
+                if (texture != nullptr && texture->layout != RenderTextureLayout::SHADER_READ)
                 {
-                    if (texture->layout != RenderTextureLayout::SHADER_READ)
-                    {
-                        commandList->barriers(RenderBarrierStage::GRAPHICS | RenderBarrierStage::COPY,
-                            RenderTextureBarrier(texture->texture, RenderTextureLayout::SHADER_READ));
-
-                        texture->layout = RenderTextureLayout::SHADER_READ;
-                    }
-
-                    descriptorIndex = texture->descriptorIndex;
-
-                    if (texture == g_imFontTexture.get())
-                        descriptorIndex |= 0x80000000;
-
-                    setPushConstants(&pushConstants.texture2DDescriptorIndex, &descriptorIndex, sizeof(descriptorIndex));
+                    commandList->barriers(RenderBarrierStage::GRAPHICS | RenderBarrierStage::COPY,
+                        RenderTextureBarrier(texture->texture, RenderTextureLayout::SHADER_READ));
+                    texture->layout = RenderTextureLayout::SHADER_READ;
                 }
+
+                uint32_t descriptorIndex = TEXTURE_DESCRIPTOR_NULL_TEXTURE_2D;
+#ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
+                if (g_vulkan)
+                {
+                    if (!BindBoundedImGuiDescriptors(GetBoundedView(texture, TEXTURE_DESCRIPTOR_NULL_TEXTURE_2D)))
+                        continue;
+                    descriptorIndex = 0;
+                }
+                else
+#endif
+                {
+                    descriptorIndex = texture != nullptr ? texture->descriptorIndex : TEXTURE_DESCRIPTOR_NULL_TEXTURE_2D;
+                }
+                if (texture == g_imFontTexture.get())
+                    descriptorIndex |= 0x80000000;
+                setPushConstants(&pushConstants.texture2DDescriptorIndex, &descriptorIndex, sizeof(descriptorIndex));
 
                 if (pushConstantRangeMin < pushConstantRangeMax)
                 {
@@ -2917,6 +3366,10 @@ void Video::Present()
         const uint64_t *frameTimestamps = g_queryPools[g_frame]->getResults();
         g_gpuFrameProfiler.Set(double(frameTimestamps[1] - frameTimestamps[0]) / 1000000.0);
     }
+#ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
+    if (g_vulkan)
+        g_boundedDescriptorFrames[g_frame].reset();
+#endif
 
     g_dirtyStates = DirtyStates(true);
     g_uploadAllocators[g_frame].reset();
@@ -3034,7 +3487,11 @@ static void ProcExecuteCommandList(const RenderCommand& cmd)
             constants.gammaR = 1.0f / std::clamp(constants.gammaR + offset, 0.1f, 4.0f);
             constants.gammaG = 1.0f / std::clamp(constants.gammaG + offset, 0.1f, 4.0f);
             constants.gammaB = 1.0f / std::clamp(constants.gammaB + offset, 0.1f, 4.0f);
+            #ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
+            constants.textureDescriptorIndex = g_vulkan ? 0 : g_intermediaryBackBufferTextureDescriptorIndex;
+#else
             constants.textureDescriptorIndex = g_intermediaryBackBufferTextureDescriptorIndex;
+#endif
 
             constants.viewportOffsetX = (int32_t(g_swapChain->getWidth()) - int32_t(Video::s_viewportWidth)) / 2;
             constants.viewportOffsetY = (int32_t(g_swapChain->getHeight()) - int32_t(Video::s_viewportHeight)) / 2;
@@ -3060,7 +3517,17 @@ static void ProcExecuteCommandList(const RenderCommand& cmd)
             commandList->barriers(RenderBarrierStage::GRAPHICS, srcBarriers, std::size(srcBarriers));
             commandList->setGraphicsPipelineLayout(g_pipelineLayout.get());
             commandList->setPipeline(g_gammaCorrectionPipeline.get());
-            commandList->setGraphicsDescriptorSet(g_textureDescriptorSet.get(), 0);
+            #ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
+            if (g_vulkan)
+            {
+                if (!BindBoundedSingleTexture(GetBoundedView(g_intermediaryBackBufferTexture.get())))
+                    return;
+            }
+            else
+#endif
+            {
+                commandList->setGraphicsDescriptorSet(g_textureDescriptorSet.get(), 0);
+            }
             SetRootDescriptor(g_uploadAllocators[g_frame].allocate<false>(&constants, sizeof(constants), 0x100), 2);
             commandList->setFramebuffer(framebuffer.get());
             commandList->setViewports(RenderViewport(0.0f, 0.0f, g_swapChain->getWidth(), g_swapChain->getHeight()));
@@ -3245,7 +3712,7 @@ static GuestTexture* CreateTexture(uint32_t width, uint32_t height, uint32_t dep
     texture->viewDimension = viewDesc.dimension;
     texture->descriptorIndex = g_textureDescriptorAllocator.allocate();
 
-    g_textureDescriptorSet->setTexture(texture->descriptorIndex, texture->texture, RenderTextureLayout::SHADER_READ, texture->textureView.get());
+    SetGlobalTextureDescriptor(texture->descriptorIndex, texture->texture, texture->textureView.get());
    
 #ifdef _DEBUG 
     texture->texture->setName(fmt::format("Texture {:X}", g_memory.MapVirtual(texture)));
@@ -3313,7 +3780,7 @@ static GuestSurface* CreateSurface(uint32_t width, uint32_t height, uint32_t for
     viewDesc.mipLevels = 1;
     surface->textureView = surface->textureHolder->createTextureView(viewDesc);
     surface->descriptorIndex = g_textureDescriptorAllocator.allocate();
-    g_textureDescriptorSet->setTexture(surface->descriptorIndex, surface->textureHolder.get(), RenderTextureLayout::SHADER_READ, surface->textureView.get());
+    SetGlobalTextureDescriptor(surface->descriptorIndex, surface->textureHolder.get(), surface->textureView.get());
 
 #ifdef _DEBUG 
     surface->texture->setName(fmt::format("{} {:X}", desc.flags & RenderTextureFlag::RENDER_TARGET ? "Render Target" : "Depth Stencil", g_memory.MapVirtual(surface)));
@@ -3634,7 +4101,16 @@ static void ExecutePendingStretchRectCommands(GuestSurface* renderTarget, GuestS
                     commandList->setPipeline(pipeline);
                     commandList->setViewports(RenderViewport(0.0f, 0.0f, float(texture->width), float(texture->height), 0.0f, 1.0f));
                     commandList->setScissors(RenderRect(0, 0, texture->width, texture->height));
-                    commandList->setGraphicsPushConstants(0, &surface->descriptorIndex, 0, sizeof(uint32_t));
+                    uint32_t sourceDescriptorIndex = surface->descriptorIndex;
+#ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
+                    if (g_vulkan)
+                    {
+                        sourceDescriptorIndex = 0;
+                        if (!BindBoundedSingleTexture(GetBoundedView(surface, TEXTURE_DESCRIPTOR_NULL_TEXTURE_2D)))
+                            continue;
+                    }
+#endif
+                    commandList->setGraphicsPushConstants(0, &sourceDescriptorIndex, 0, sizeof(uint32_t));
                     commandList->drawInstanced(6, 1, 0, 0);
 
                     g_dirtyStates.renderTargetAndDepthStencil = true;
@@ -3878,6 +4354,9 @@ static void SetTextureInRenderThread(uint32_t index, GuestTexture* texture)
     AddBarrier(texture, RenderTextureLayout::SHADER_READ);
 
     auto viewDimension = texture != nullptr ? texture->viewDimension : RenderTextureViewDimension::UNKNOWN;
+    GuestTexture* texture2D = viewDimension == RenderTextureViewDimension::TEXTURE_2D ? texture : nullptr;
+    GuestTexture* texture3D = viewDimension == RenderTextureViewDimension::TEXTURE_3D ? texture : nullptr;
+    GuestTexture* textureCube = viewDimension == RenderTextureViewDimension::TEXTURE_CUBE ? texture : nullptr;
 
     SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.texture2DIndices[index],
         viewDimension == RenderTextureViewDimension::TEXTURE_2D ? texture->descriptorIndex : TEXTURE_DESCRIPTOR_NULL_TEXTURE_2D);
@@ -3886,15 +4365,31 @@ static void SetTextureInRenderThread(uint32_t index, GuestTexture* texture)
         viewDimension == RenderTextureViewDimension::TEXTURE_3D ? texture->descriptorIndex : TEXTURE_DESCRIPTOR_NULL_TEXTURE_3D);
 
     // Check if there's a cubemap texture we recreated and assign it if it's valid. The shader will pick whichever is correct.
-    if (viewDimension == RenderTextureViewDimension::TEXTURE_2D && texture->recreatedCubeMapTexture != nullptr)
+    if (viewDimension == RenderTextureViewDimension::TEXTURE_2D && texture != nullptr && texture->recreatedCubeMapTexture != nullptr)
     {
         texture = texture->recreatedCubeMapTexture.get();
         AddBarrier(texture, RenderTextureLayout::SHADER_READ);
         viewDimension = texture->viewDimension;
+        textureCube = viewDimension == RenderTextureViewDimension::TEXTURE_CUBE ? texture : nullptr;
     }
 
     SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.textureCubeIndices[index], texture != nullptr &&
         viewDimension == RenderTextureViewDimension::TEXTURE_CUBE ? texture->descriptorIndex : TEXTURE_DESCRIPTOR_NULL_TEXTURE_CUBE);
+
+#ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
+    auto getView = [](const GuestBaseTexture* resource) -> VkImageView {
+        if (resource == nullptr)
+            return VK_NULL_HANDLE;
+        if (resource->textureView != nullptr)
+            return static_cast<plume::VulkanTextureView*>(resource->textureView.get())->vk;
+        if (resource->texture != nullptr)
+            return static_cast<plume::VulkanTexture*>(resource->texture)->imageView;
+        return VK_NULL_HANDLE;
+    };
+    g_boundedTextureViews[0][index] = getView(texture2D);
+    g_boundedTextureViews[1][index] = getView(texture3D);
+    g_boundedTextureViews[2][index] = getView(textureCube);
+#endif
 }
 
 static void SetSurface(uint32_t index, GuestSurface* surface)
@@ -3904,6 +4399,11 @@ static void SetSurface(uint32_t index, GuestSurface* surface)
     SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.texture2DIndices[index], surface->descriptorIndex);
     SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.texture3DIndices[index], uint32_t(TEXTURE_DESCRIPTOR_NULL_TEXTURE_3D));
     SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.textureCubeIndices[index], uint32_t(TEXTURE_DESCRIPTOR_NULL_TEXTURE_CUBE));
+#ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
+    g_boundedTextureViews[0][index] = static_cast<plume::VulkanTextureView*>(surface->textureView.get())->vk;
+    g_boundedTextureViews[1][index] = static_cast<plume::VulkanTextureView*>(g_blankTextureViews[TEXTURE_DESCRIPTOR_NULL_TEXTURE_3D].get())->vk;
+    g_boundedTextureViews[2][index] = static_cast<plume::VulkanTextureView*>(g_blankTextureViews[TEXTURE_DESCRIPTOR_NULL_TEXTURE_CUBE].get())->vk;
+#endif
 }
 
 static void ProcSetTexture(const RenderCommand& cmd)
@@ -4507,10 +5007,13 @@ static void ProcSetSamplerState(const RenderCommand& cmd)
             descriptorIndex = g_samplerStates.size();
             sampler = g_device->createSampler(samplerDesc);
 
-            g_samplerDescriptorSet->setSampler(descriptorIndex - 1, sampler.get());
+            SetGlobalSamplerDescriptor(descriptorIndex - 1, sampler.get());
         }
 
         SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.samplerIndices[args.index], descriptorIndex - 1);
+#ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
+        g_boundedSamplerViews[args.index] = static_cast<plume::VulkanSampler*>(sampler.get())->vk;
+#endif
     }
 }
 
@@ -4633,8 +5136,26 @@ static void FlushRenderStateForRenderThread()
 
     if (g_dirtyStates.sharedConstants)
     {
-        auto sharedConstants = g_uploadAllocators[g_frame].allocate<false>(&g_sharedConstants, sizeof(g_sharedConstants), 0x100);
-        SetRootDescriptor(sharedConstants, 2);
+#ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
+        if (g_vulkan)
+        {
+            SharedConstants boundedConstants = g_sharedConstants;
+            for (uint32_t index = 0; index < 16; ++index)
+            {
+                boundedConstants.texture2DIndices[index] = index;
+                boundedConstants.texture3DIndices[index] = index;
+                boundedConstants.textureCubeIndices[index] = index;
+                boundedConstants.samplerIndices[index] = index;
+            }
+            auto sharedConstants = g_uploadAllocators[g_frame].allocate<false>(&boundedConstants, sizeof(boundedConstants), 0x100);
+            SetRootDescriptor(sharedConstants, 2);
+        }
+        else
+#endif
+        {
+            auto sharedConstants = g_uploadAllocators[g_frame].allocate<false>(&g_sharedConstants, sizeof(g_sharedConstants), 0x100);
+            SetRootDescriptor(sharedConstants, 2);
+        }
     }
 
     if (g_dirtyStates.vertexStreamFirst <= g_dirtyStates.vertexStreamLast)
@@ -4743,6 +5264,10 @@ static void ProcDrawPrimitive(const RenderCommand& cmd)
     }
 
     FlushRenderStateForRenderThread();
+#ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
+    if (g_vulkan && !BindBoundedGameDescriptors())
+        return;
+#endif
 
     auto& commandList = g_commandLists[g_frame];
 
@@ -4777,6 +5302,10 @@ static void ProcDrawIndexedPrimitive(const RenderCommand& cmd)
 
     SetPrimitiveType(args.primitiveType);
     FlushRenderStateForRenderThread();
+#ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
+    if (g_vulkan && !BindBoundedGameDescriptors())
+        return;
+#endif
 
     g_commandLists[g_frame]->drawIndexedInstanced(args.primCount, 1, args.startIndex, args.baseVertexIndex, 0);
 }
@@ -4832,6 +5361,10 @@ static void ProcDrawPrimitiveUP(const RenderCommand& cmd)
     }
 
     FlushRenderStateForRenderThread();
+#ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
+    if (g_vulkan && !BindBoundedGameDescriptors())
+        return;
+#endif
 
     if (indexCount != 0)
         g_commandLists[g_frame]->drawIndexedInstanced(indexCount, 1, 0, 0, 0);
@@ -5762,7 +6295,7 @@ static bool LoadTexture(GuestTexture& texture, const uint8_t* data, size_t dataS
 
         texture.textureView = texture.texture->createTextureView(viewDesc);
         texture.descriptorIndex = g_textureDescriptorAllocator.allocate();
-        g_textureDescriptorSet->setTexture(texture.descriptorIndex, texture.texture, RenderTextureLayout::SHADER_READ, texture.textureView.get());
+        SetGlobalTextureDescriptor(texture.descriptorIndex, texture.texture, texture.textureView.get());
 
         texture.width = ddsDesc.width;
         texture.height = ddsDesc.height;
@@ -5870,7 +6403,7 @@ static bool LoadTexture(GuestTexture& texture, const uint8_t* data, size_t dataS
             texture.layout = RenderTextureLayout::COPY_DEST;
 
             texture.descriptorIndex = g_textureDescriptorAllocator.allocate();
-            g_textureDescriptorSet->setTexture(texture.descriptorIndex, texture.texture, RenderTextureLayout::SHADER_READ);
+            SetGlobalTextureDescriptor(texture.descriptorIndex, texture.texture);
 
             uint32_t rowPitch = (width * 4 + PITCH_ALIGNMENT - 1) & ~(PITCH_ALIGNMENT - 1);
             uint32_t slicePitch = rowPitch * height;
