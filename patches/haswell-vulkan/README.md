@@ -43,7 +43,7 @@ Haswell's Vulkan path uses a fixed 16-entry descriptor ABI, matching the game's 
 
 The shader-side declarations are being changed from runtime-sized arrays to fixed arrays when `UNLEASHED_RECOMP_HASWELL_VULKAN` is enabled. The renderer must then bind per-draw descriptor sets for the active 2D, 3D, cube and sampler resources. The normal descriptor-indexing path remains unchanged when the option is OFF.
 
-The runtime work is not complete until the per-draw descriptor cache and all helper paths are covered: ImGui, gamma correction, stretch-rect copies, and MSAA resolve. Do not treat successful device creation or shader compilation alone as a successful render test. See [BOUNDED-DESCRIPTORS.md](BOUNDED-DESCRIPTORS.md) for the implementation sequence and validation gates.
+The branch now contains a first implementation of the per-draw bounded descriptor cache and the helper bindings for ImGui, gamma correction, stretch-rect copies, and MSAA resolve. It has not yet been built or validated on the target GPU. Do not treat successful device creation or shader compilation alone as a successful render test. See [BOUNDED-DESCRIPTORS.md](BOUNDED-DESCRIPTORS.md) for implementation details and validation gates.
 
 ## Build and report
 

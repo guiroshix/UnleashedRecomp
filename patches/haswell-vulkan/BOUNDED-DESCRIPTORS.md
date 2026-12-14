@@ -41,12 +41,18 @@ The ImGui layout is separate: set 0 is a 16-entry 2D texture array and set 1 is 
 - A descriptor set must never be updated after it has been bound for work that may still be in flight.
 - Do not claim success from a compile-only result. Record build, validation-layer and runtime results separately.
 
+## Implementation notes
+
+The renderer keeps the original descriptor-indexed path when the Haswell option is OFF. In the opt-in path it stores the selected Vulkan image views by guest texture slot and remaps the uploaded `SharedConstants` indices to that slot. Per-frame descriptor pools are only reset after the matching command fence completes. Guest texture/surface references used by bounded descriptor sets are retained until the same fence, then released before the existing deferred-resource destruction pass.
+
+The device creation code in the pinned Plume revision passes the queried `VkPhysicalDeviceFeatures` through to `vkCreateDevice`. Therefore the driver's advertised `shaderSampledImageArrayDynamicIndexing` core feature is enabled when supported; the fallback does not require or enable non-uniform descriptor indexing.
+
 ## Current checkpoints
 
 - [x] Dedicated branch created from `experimental/haswell-vulkan`.
 - [x] Confirmed the fork's Plume pin matches the Free Riders reference pin.
-- [ ] Fixed-size game and ImGui shader arrays.
-- [ ] Per-frame game descriptor-set cache and local-slot constant remap.
-- [ ] Gamma, stretch/resolve and ImGui helper bindings.
-- [ ] Build and SPIR-V reflection checks.
-- [ ] HD 4600 runtime validation.
+- [x] Fixed-size game and ImGui shader arrays are wired into the opt-in build path.
+- [x] Per-frame descriptor-set caches, local-slot constant remap, and frame-fence resource retention are implemented in `video.cpp`.
+- [x] Gamma, stretch/resolve and ImGui helper bindings are implemented.
+- [ ] Build and SPIR-V reflection checks (not run in this environment).
+- [ ] HD 4600 runtime validation (not run).

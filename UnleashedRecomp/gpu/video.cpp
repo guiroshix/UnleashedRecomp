@@ -3536,22 +3536,22 @@ static void ProcExecuteCommandList(const RenderCommand& cmd)
             commandList->barriers(RenderBarrierStage::GRAPHICS, srcBarriers, std::size(srcBarriers));
             commandList->setGraphicsPipelineLayout(g_pipelineLayout.get());
             commandList->setPipeline(g_gammaCorrectionPipeline.get());
-            #ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
+            bool gammaDescriptorsReady = true;
+#ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
             if (g_vulkan)
-            {
-                if (!BindBoundedSingleTexture(GetBoundedView(g_intermediaryBackBufferTexture.get())))
-                    return;
-            }
+                gammaDescriptorsReady = BindBoundedSingleTexture(GetBoundedView(g_intermediaryBackBufferTexture.get()));
             else
 #endif
-            {
                 commandList->setGraphicsDescriptorSet(g_textureDescriptorSet.get(), 0);
+
+            if (gammaDescriptorsReady)
+            {
+                SetRootDescriptor(g_uploadAllocators[g_frame].allocate<false>(&constants, sizeof(constants), 0x100), 2);
+                commandList->setFramebuffer(framebuffer.get());
+                commandList->setViewports(RenderViewport(0.0f, 0.0f, g_swapChain->getWidth(), g_swapChain->getHeight()));
+                commandList->setScissors(RenderRect(0, 0, g_swapChain->getWidth(), g_swapChain->getHeight()));
+                commandList->drawInstanced(6, 1, 0, 0);
             }
-            SetRootDescriptor(g_uploadAllocators[g_frame].allocate<false>(&constants, sizeof(constants), 0x100), 2);
-            commandList->setFramebuffer(framebuffer.get());
-            commandList->setViewports(RenderViewport(0.0f, 0.0f, g_swapChain->getWidth(), g_swapChain->getHeight()));
-            commandList->setScissors(RenderRect(0, 0, g_swapChain->getWidth(), g_swapChain->getHeight()));
-            commandList->drawInstanced(6, 1, 0, 0);
             commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(swapChainTexture, RenderTextureLayout::PRESENT));
         }
         else
