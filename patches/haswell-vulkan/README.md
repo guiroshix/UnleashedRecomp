@@ -65,3 +65,15 @@ git -C tools/XenosRecomp/XenosRecomp reset --hard 70a084c2392378818a4da4086e8e34
 ```
 
 These commands discard local changes inside those two submodules. Do not use them if you have other local modifications there that you need to keep. The fork branch itself remains separate from `main`.
+
+## Recovering a missing XenosRecomp shader patch
+
+The Haswell configure step applies the XenosRecomp patches automatically. If DXC still reports that `DEFINE_SHARED_CONSTANTS()` has no type specifier, apply and verify the pinned XenosRecomp patches explicitly, then reconfigure:
+
+```bash
+bash patches/haswell-vulkan/apply-xenosrecomp-fixes.sh
+cmake --preset linux-release -DUNLEASHED_RECOMP_HASWELL_VULKAN=ON
+cmake --build out/build/linux-release --target UnleashedRecomp -j2
+```
+
+The helper checks that XenosRecomp is at the pinned commit before applying anything. It is safe to run repeatedly: patches already present are detected and left alone. It changes only the local XenosRecomp submodule working tree; it does not create a commit inside the upstream submodule.
