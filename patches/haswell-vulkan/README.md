@@ -57,10 +57,11 @@ Please report the first CMake, C++ or DXC error verbatim. This branch has not be
 
 ## Revert
 
-The option is opt-in. To revert the Plume working-tree changes manually:
+The option is opt-in. To revert the patched submodule working trees manually:
 
 ```bash
 git -C thirdparty/plume reset --hard 11926860e878e68626ea99ec88562ce2b8badc4f
+git -C tools/XenosRecomp/XenosRecomp reset --hard 70a084c2392378818a4da4086e8e3420b4c3ea8d
 ```
 
-This only resets the Plume submodule working tree to its pinned commit. Do not use it if you have other local modifications inside that submodule that you need to keep.
+These commands discard local changes inside those two submodules. Do not use them if you have other local modifications there that you need to keep. The fork branch itself remains separate from `main`.
