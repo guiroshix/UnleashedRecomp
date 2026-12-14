@@ -1507,6 +1507,22 @@ struct BoundedDescriptorFrame
     std::unordered_map<BoundedDescriptorKey, std::array<VkDescriptorSet, 4>, BoundedDescriptorKeyHash> gameCache;
     std::unordered_map<uint64_t, VkDescriptorSet> singleTextureCache;
     std::unordered_map<uint64_t, std::array<VkDescriptorSet, 2>> imguiCache;
+    std::vector<GuestBaseTexture*> heldResources;
+
+    void hold(GuestBaseTexture* resource)
+    {
+        if (resource == nullptr)
+            return;
+        resource->AddRef();
+        heldResources.push_back(resource);
+    }
+
+    void releaseResources()
+    {
+        for (GuestBaseTexture* resource : heldResources)
+            resource->Release();
+        heldResources.clear();
+    }
 
     void initialize(VkDevice vkDevice)
     {
@@ -1649,6 +1665,8 @@ struct BoundedDescriptorFrame
 
     void reset()
     {
+        // The caller reaches this only after this frame's GPU fence has completed.
+        releaseResources();
         gameCache.clear();
         singleTextureCache.clear();
         imguiCache.clear();
@@ -3255,6 +3273,7 @@ static void ProcDrawImGui(const RenderCommand& cmd)
 #ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
                 if (g_vulkan)
                 {
+                    g_boundedDescriptorFrames[g_frame].hold(texture);
                     if (!BindBoundedImGuiDescriptors(GetBoundedView(texture, TEXTURE_DESCRIPTOR_NULL_TEXTURE_2D)))
                         continue;
                     descriptorIndex = 0;
@@ -4106,6 +4125,7 @@ static void ExecutePendingStretchRectCommands(GuestSurface* renderTarget, GuestS
                     if (g_vulkan)
                     {
                         sourceDescriptorIndex = 0;
+                        g_boundedDescriptorFrames[g_frame].hold(surface);
                         if (!BindBoundedSingleTexture(GetBoundedView(surface, TEXTURE_DESCRIPTOR_NULL_TEXTURE_2D)))
                             continue;
                     }
@@ -4377,18 +4397,23 @@ static void SetTextureInRenderThread(uint32_t index, GuestTexture* texture)
         viewDimension == RenderTextureViewDimension::TEXTURE_CUBE ? texture->descriptorIndex : TEXTURE_DESCRIPTOR_NULL_TEXTURE_CUBE);
 
 #ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
-    auto getView = [](const GuestBaseTexture* resource) -> VkImageView {
-        if (resource == nullptr)
-            return VK_NULL_HANDLE;
-        if (resource->textureView != nullptr)
-            return static_cast<plume::VulkanTextureView*>(resource->textureView.get())->vk;
-        if (resource->texture != nullptr)
-            return static_cast<plume::VulkanTexture*>(resource->texture)->imageView;
-        return VK_NULL_HANDLE;
+    auto getView = [](const GuestBaseTexture* resource, uint32_t nullIndex) -> VkImageView {
+        if (resource != nullptr)
+        {
+            if (resource->textureView != nullptr)
+                return static_cast<plume::VulkanTextureView*>(resource->textureView.get())->vk;
+            if (resource->texture != nullptr)
+                return static_cast<plume::VulkanTexture*>(resource->texture)->imageView;
+        }
+        return static_cast<plume::VulkanTextureView*>(g_blankTextureViews[nullIndex].get())->vk;
     };
-    g_boundedTextureViews[0][index] = getView(texture2D);
-    g_boundedTextureViews[1][index] = getView(texture3D);
-    g_boundedTextureViews[2][index] = getView(textureCube);
+    g_boundedTextureViews[0][index] = getView(texture2D, TEXTURE_DESCRIPTOR_NULL_TEXTURE_2D);
+    g_boundedTextureViews[1][index] = getView(texture3D, TEXTURE_DESCRIPTOR_NULL_TEXTURE_3D);
+    g_boundedTextureViews[2][index] = getView(textureCube, TEXTURE_DESCRIPTOR_NULL_TEXTURE_CUBE);
+    auto& descriptorFrame = g_boundedDescriptorFrames[g_frame];
+    descriptorFrame.hold(texture2D);
+    descriptorFrame.hold(texture3D);
+    descriptorFrame.hold(textureCube);
 #endif
 }
 
@@ -4401,6 +4426,7 @@ static void SetSurface(uint32_t index, GuestSurface* surface)
     SetDirtyValue(g_dirtyStates.sharedConstants, g_sharedConstants.textureCubeIndices[index], uint32_t(TEXTURE_DESCRIPTOR_NULL_TEXTURE_CUBE));
 #ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
     g_boundedTextureViews[0][index] = static_cast<plume::VulkanTextureView*>(surface->textureView.get())->vk;
+    g_boundedDescriptorFrames[g_frame].hold(surface);
     g_boundedTextureViews[1][index] = static_cast<plume::VulkanTextureView*>(g_blankTextureViews[TEXTURE_DESCRIPTOR_NULL_TEXTURE_3D].get())->vk;
     g_boundedTextureViews[2][index] = static_cast<plume::VulkanTextureView*>(g_blankTextureViews[TEXTURE_DESCRIPTOR_NULL_TEXTURE_CUBE].get())->vk;
 #endif
