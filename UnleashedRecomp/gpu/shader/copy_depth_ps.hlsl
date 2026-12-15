@@ -2,7 +2,13 @@
 
 Texture2D<float> g_Texture2DDescriptorHeap[UNLEASHED_RECOMP_COPY_DESCRIPTOR_ARRAY_SIZE] : register(t0, space0);
 
+#if defined(__spirv__) && defined(UNLEASHED_RECOMP_HASWELL_VULKAN)
+#define HASWELL_V04_STATIC_HELPER_SLOT 0u
+#else
+#define HASWELL_V04_STATIC_HELPER_SLOT (g_PushConstants.ResourceDescriptorIndex)
+#endif
+
 float main(in float4 position : SV_Position) : SV_Depth
 {
-    return g_Texture2DDescriptorHeap[g_PushConstants.ResourceDescriptorIndex].Load(int3(position.xy, 0));
+    return g_Texture2DDescriptorHeap[HASWELL_V04_STATIC_HELPER_SLOT].Load(int3(position.xy, 0));
 }

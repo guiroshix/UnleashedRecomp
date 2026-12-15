@@ -4,20 +4,28 @@
 
 cbuffer PixelShaderConstants : register(b0, space5)
 {
-    float4 g_BlurRate : packoffset(c150);
     float4 g_ViewportSize : packoffset(c24);
+    float4 g_BlurRate : packoffset(c150);
+
+
 };
 
 cbuffer SharedConstants : register(b0, space6)
 {
     uint sampColor_Texture2DDescriptorIndex : packoffset(c0.x);
-    uint sampColor_SamplerDescriptorIndex : packoffset(c12.x);
-
     uint sampVelocityMap_Texture2DDescriptorIndex : packoffset(c0.y);
-    uint sampVelocityMap_SamplerDescriptorIndex : packoffset(c12.y);
-
     uint sampZBuffer_Texture2DDescriptorIndex : packoffset(c0.z);
+    uint sampColor_SamplerDescriptorIndex : packoffset(c12.x);
+    uint sampVelocityMap_SamplerDescriptorIndex : packoffset(c12.y);
     uint sampZBuffer_SamplerDescriptorIndex : packoffset(c12.z);
+
+
+
+
+
+
+
+
 
     DEFINE_SHARED_CONSTANTS();
 };

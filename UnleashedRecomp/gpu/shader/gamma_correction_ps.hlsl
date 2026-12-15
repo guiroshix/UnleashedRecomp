@@ -30,9 +30,15 @@ cbuffer SharedConstants : register(b2, space4)
 
 #endif
 
+#if defined(__spirv__) && defined(UNLEASHED_RECOMP_HASWELL_VULKAN)
+#define HASWELL_V04_STATIC_HELPER_SLOT 0u
+#else
+#define HASWELL_V04_STATIC_HELPER_SLOT (g_TextureDescriptorIndex)
+#endif
+
 float4 main(in float4 position : SV_Position) : SV_Target
 {
-    Texture2D<float4> texture = g_Texture2DDescriptorHeap[g_TextureDescriptorIndex];
+    Texture2D<float4> texture = g_Texture2DDescriptorHeap[HASWELL_V04_STATIC_HELPER_SLOT];
     
     int2 movedPosition = int2(position.xy) - g_ViewportOffset;
     bool boxed = any(movedPosition < 0) || any(movedPosition >= g_ViewportSize);

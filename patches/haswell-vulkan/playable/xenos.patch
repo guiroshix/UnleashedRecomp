@@ -1,0 +1,173 @@
+diff --git a/XenosRecomp/dxc_compiler.cpp b/XenosRecomp/dxc_compiler.cpp
+index fcbc43a..e042787 100644
+--- a/XenosRecomp/dxc_compiler.cpp
++++ b/XenosRecomp/dxc_compiler.cpp
+@@ -41,6 +41,7 @@ IDxcBlob* DxcCompiler::compile(const std::string& shaderSource, bool compilePixe
+     if (compileSpirv)
+     {
+         args[argCount++] = L"-spirv";
++        args[argCount++] = L"-DUNLEASHED_RECOMP_HASWELL_VULKAN=1";
+         args[argCount++] = L"-fvk-use-dx-layout";
+ 
+         if (!compilePixelShader)
+diff --git a/XenosRecomp/shader_common.h b/XenosRecomp/shader_common.h
+index 1c74034..a3a7b2d 100644
+--- a/XenosRecomp/shader_common.h
++++ b/XenosRecomp/shader_common.h
+@@ -16,20 +16,13 @@
+ #define FLT_MAX asfloat(0x7f7fffff)
+ 
+ #ifdef __spirv__
++// HASWELL_VULKAN_UBO_ABI: shader constants are descriptor-backed uniform buffers.
+ 
+-struct PushConstants
+-{
+-    uint64_t VertexShaderConstants;
+-    uint64_t PixelShaderConstants;
+-    uint64_t SharedConstants;
+-};
+-
+-[[vk::push_constant]] ConstantBuffer<PushConstants> g_PushConstants;
+-
+-#define g_Booleans                 vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 256)
+-#define g_SwappedTexcoords         vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 260)
+-#define g_HalfPixelOffset          vk::RawBufferLoad<float2>(g_PushConstants.SharedConstants + 264)
+-#define g_AlphaThreshold           vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 272)
++#define DEFINE_SHARED_CONSTANTS() \
++    uint g_Booleans : packoffset(c16.x); \
++    uint g_SwappedTexcoords : packoffset(c16.y); \
++    float2 g_HalfPixelOffset : packoffset(c16.z); \
++    float g_AlphaThreshold : packoffset(c17.x);
+ 
+ [[vk::constant_id(0)]] const uint g_SpecConstants = 0;
+ 
+@@ -47,10 +40,19 @@ uint g_SpecConstants();
+ 
+ #endif
+ 
++// HASWELL_VULKAN_BOUNDED_DESCRIPTORS: no runtime descriptor arrays or
++// partially-bound descriptors on the targeted Haswell Vulkan driver.
++#if defined(__spirv__) && defined(UNLEASHED_RECOMP_HASWELL_VULKAN)
++Texture2D<float4> g_Texture2DDescriptorHeap[16] : register(t0, space0);
++Texture3D<float4> g_Texture3DDescriptorHeap[16] : register(t0, space1);
++TextureCube<float4> g_TextureCubeDescriptorHeap[16] : register(t0, space2);
++SamplerState g_SamplerDescriptorHeap[16] : register(s0, space3);
++#else
+ Texture2D<float4> g_Texture2DDescriptorHeap[] : register(t0, space0);
+ Texture3D<float4> g_Texture3DDescriptorHeap[] : register(t0, space1);
+ TextureCube<float4> g_TextureCubeDescriptorHeap[] : register(t0, space2);
+ SamplerState g_SamplerDescriptorHeap[] : register(s0, space3);
++#endif
+ 
+ uint2 getTexture2DDimensions(Texture2D<float4> texture)
+ {
+@@ -177,7 +179,7 @@ float4 tfetchR11G11B10(uint4 value)
+ 
+ float4 tfetchTexcoord(uint swappedTexcoords, float4 value, uint semanticIndex)
+ {
+-    return (swappedTexcoords & (1ull << semanticIndex)) != 0 ? value.yxwz : value;
++    return ((semanticIndex & 63u) < 32u && (swappedTexcoords & (1u << (semanticIndex & 31u))) != 0) ? value.yxwz : value;
+ }
+ 
+ float4 cube(float4 value, inout CubeMapData cubeMapData)
+diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.cpp
+index 698a418..5ac2824 100644
+--- a/XenosRecomp/shader_recompiler.cpp
++++ b/XenosRecomp/shader_recompiler.cpp
+@@ -1148,21 +1148,20 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+         {
+         case RegisterSet::Float4:
+         {
+-            const char* shaderName = isPixelShader ? "Pixel" : "Vertex";
++            uint32_t reg = constantInfo->registerIndex.get();
++            uint32_t tailCount = (isPixelShader ? 224 : 256) - reg;
+ 
+             if (constantInfo->registerCount > 1)
+             {
+-                uint32_t tailCount = (isPixelShader ? 224 : 256) - constantInfo->registerIndex;
+-
+-                println("#define {}(INDEX) select((INDEX) < {}, vk::RawBufferLoad<float4>(g_PushConstants.{}ShaderConstants + ({} + min(INDEX, {})) * 16, 0x10), 0.0)",
+-                    constantName, tailCount, shaderName, constantInfo->registerIndex.get(), tailCount - 1);
++                println("#define {}(INDEX) select((INDEX) < {}, g_HaswellRegisters[{} + min(INDEX, {})], 0.0)",
++                    constantName, tailCount, reg, tailCount - 1);
+             }
+             else
+             {
+-                println("#define {} vk::RawBufferLoad<float4>(g_PushConstants.{}ShaderConstants + {}, 0x10)",
+-                    constantName, shaderName, constantInfo->registerIndex * 16);
++                println("#define {} g_HaswellRegisters[{}]",
++                    constantName, reg);
+             }
+-            
++
+             for (uint16_t j = 0; j < constantInfo->registerCount; j++)
+                 float4Constants.emplace(constantInfo->registerIndex + j, constantInfo);
+ 
+@@ -1171,15 +1170,6 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+ 
+         case RegisterSet::Sampler:
+         {
+-            for (size_t j = 0; j < std::size(TEXTURE_DIMENSIONS); j++)
+-            {
+-                println("#define {}_Texture{}DescriptorIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + {})",
+-                    constantName, TEXTURE_DIMENSIONS[j], j * 64 + constantInfo->registerIndex * 4);
+-            }
+-
+-            println("#define {}_SamplerDescriptorIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + {})",
+-                constantName, std::size(TEXTURE_DIMENSIONS) * 64 + constantInfo->registerIndex * 4);
+-
+             samplers.emplace(constantInfo->registerIndex, constantName);
+             break;
+         }
+@@ -1187,6 +1177,51 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+         }
+     }
+ 
++    const char* spirvShaderName = isPixelShader ? "Pixel" : "Vertex";
++    const uint32_t spirvSet = isPixelShader ? 5 : 4;
++
++    println("cbuffer {}ShaderConstants : register(b0, space{})",
++        spirvShaderName, spirvSet);
++
++    out += "{\n";
++    println("\tfloat4 g_HaswellRegisters[{}];",
++        isPixelShader ? 224 : 256);
++
++    out += "};\n\n";
++    out += "cbuffer SharedConstants : register(b0, space6)\n{\n";
++    out += "\tuint4 g_HaswellDescriptors[16] : packoffset(c0);\n";
++    out += "\tDEFINE_SHARED_CONSTANTS();\n};\n\n";
++
++    for (uint32_t i = 0; i < constantTableContainer->constantTable.constants; i++)
++    {
++        const auto constantInfo = reinterpret_cast<const ConstantInfo*>(
++            constantTableData + constantTableContainer->constantTable.constantInfo + i * sizeof(ConstantInfo));
++
++        if (constantInfo->registerSet == RegisterSet::Sampler)
++        {
++            const char* constantName = reinterpret_cast<const char*>(
++                constantTableData + constantInfo->name);
++
++            uint32_t reg = constantInfo->registerIndex.get();
++
++            for (size_t j = 0; j < std::size(TEXTURE_DIMENSIONS); j++)
++            {
++                // HASWELL_V02_STATIC_INDICES: game descriptors use local guest slots.
++                if (reg < 16)
++                    println("#define {}_Texture{}DescriptorIndex {}u", constantName, TEXTURE_DIMENSIONS[j], reg);
++                else
++                    println("#define {}_Texture{}DescriptorIndex g_HaswellDescriptors[{}].{}",
++                        constantName, TEXTURE_DIMENSIONS[j], j * 4 + reg / 4, SWIZZLES[reg % 4]);
++            }
++
++            if (reg < 16)
++                println("#define {}_SamplerDescriptorIndex {}u", constantName, reg);
++            else
++                println("#define {}_SamplerDescriptorIndex g_HaswellDescriptors[{}].{}",
++                    constantName, 4 * std::size(TEXTURE_DIMENSIONS) + reg / 4, SWIZZLES[reg % 4]);
++        }
++    }
++
+     out += "\n#else\n\n";
+ 
+     println("cbuffer {}ShaderConstants : register(b{}, space4)", isPixelShader ? "Pixel" : "Vertex", isPixelShader ? 1 : 0);

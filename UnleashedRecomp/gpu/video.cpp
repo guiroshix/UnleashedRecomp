@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <cstdlib>
 #include "video.h"
 
 #ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
@@ -168,20 +170,6 @@ struct UploadAllocation
 #endif
 };
 
-static uint32_t GetUniformBufferUploadAlignment()
-{
-#ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
-    if (g_vulkan)
-    {
-        const auto* device = static_cast<const plume::VulkanDevice*>(g_device.get());
-        const VkDeviceSize minAlignment = device->physicalDeviceProperties.limits.minUniformBufferOffsetAlignment;
-        const VkDeviceSize alignment = std::max<VkDeviceSize>(0x100, minAlignment);
-        assert(alignment <= 0xFFFFFFFFull);
-        return static_cast<uint32_t>(alignment);
-    }
-#endif
-    return 0x100;
-}
 
 struct SharedConstants
 {
@@ -322,6 +310,22 @@ static bool g_hardwareDepthResolve = true;
 
 static std::unique_ptr<RenderInterface> g_interface;
 static std::unique_ptr<RenderDevice> g_device;
+
+static uint32_t GetUniformBufferUploadAlignment()
+{
+#ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
+    if (g_vulkan)
+    {
+        const auto* device = static_cast<const plume::VulkanDevice*>(g_device.get());
+        const VkDeviceSize minAlignment = device->physicalDeviceProperties.limits.minUniformBufferOffsetAlignment;
+        const VkDeviceSize alignment = std::max<VkDeviceSize>(0x100, minAlignment);
+        assert(alignment <= 0xFFFFFFFFull);
+        return static_cast<uint32_t>(alignment);
+    }
+#endif
+    return 0x100;
+}
+
 
 static RenderDeviceCapabilities g_capabilities;
 
@@ -1423,6 +1427,17 @@ struct BoundedDescriptorKeyHash
     }
 };
 
+struct BoundedDescriptorGroupHash
+{
+    size_t operator()(const std::array<uint64_t, 16>& key) const noexcept
+    {
+        size_t value = 1469598103934665603ull;
+        for (auto handle : key)
+            value = (value ^ std::hash<uint64_t>{}(handle)) * 1099511628211ull;
+        return value;
+    }
+};
+
 struct BoundedDescriptorPoolSet
 {
     VkDevice device = VK_NULL_HANDLE;
@@ -1519,8 +1534,14 @@ struct BoundedDescriptorFrame
     BoundedDescriptorPoolSet gamePools;
     BoundedDescriptorPoolSet singleTexturePools;
     BoundedDescriptorPoolSet imguiPools;
+    // HASWELL_V02_BIND_CACHE
+    bool lastGameValid = false;
+    BoundedDescriptorKey lastGameKey{};
+    std::array<VkDescriptorSet, 4> lastGameSets{};
+    uint64_t gameDraws = 0, skippedGameBinds = 0, descriptorWrites = 0, statsFrames = 0;
+    uint64_t totalDraws = 0, totalSkipped = 0, totalWrites = 0;
 
-    std::unordered_map<BoundedDescriptorKey, std::array<VkDescriptorSet, 4>, BoundedDescriptorKeyHash> gameCache;
+    std::array<std::unordered_map<std::array<uint64_t, 16>, VkDescriptorSet, BoundedDescriptorGroupHash>, 4> gameCaches;
     std::unordered_map<uint64_t, VkDescriptorSet> singleTextureCache;
     std::unordered_map<uint64_t, std::array<VkDescriptorSet, 2>> imguiCache;
     void initialize(VkDevice vkDevice)
@@ -1542,48 +1563,51 @@ struct BoundedDescriptorFrame
         const std::array<VkSampler, 16>& samplers,
         std::array<VkDescriptorSet, 4>& result)
     {
-        const auto found = gameCache.find(key);
-        if (found != gameCache.end())
+        for (uint32_t set = 0; set < 4; ++set)
         {
-            result = found->second;
-            return true;
-        }
-        if (!gamePools.allocate(layouts, 4, result.data()))
-            return false;
+            // HASWELL_V03_GROUP_REUSE: unchanged groups need no hash lookup.
+            const auto first = key.handles.begin() + set * 16;
+            if (lastGameValid && std::equal(first, first + 16,
+                    lastGameKey.handles.begin() + set * 16))
+            {
+                result[set] = lastGameSets[set];
+                continue;
+            }
+            std::array<uint64_t, 16> groupKey{};
+            std::copy_n(first, 16, groupKey.begin());
 
-        std::array<std::array<VkDescriptorImageInfo, 16>, 3> imageInfos{};
-        std::array<VkDescriptorImageInfo, 16> samplerInfos{};
-        VkWriteDescriptorSet writes[4]{};
-        for (uint32_t set = 0; set < 3; ++set)
-        {
+            auto& cache = gameCaches[set];
+            const auto found = cache.find(groupKey);
+            if (found != cache.end())
+            {
+                result[set] = found->second;
+                continue;
+            }
+            if (!gamePools.allocate(&layouts[set], 1, &result[set]))
+                return false;
+
+            std::array<VkDescriptorImageInfo, 16> infos{};
             for (uint32_t index = 0; index < 16; ++index)
             {
-                imageInfos[set][index] = {};
-                imageInfos[set][index].imageView = views[set * 16 + index];
-                imageInfos[set][index].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                if (set == 3)
+                    infos[index].sampler = samplers[index];
+                else
+                {
+                    infos[index].imageView = views[set * 16 + index];
+                    infos[index].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                }
             }
-            writes[set].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            writes[set].dstSet = result[set];
-            writes[set].dstBinding = 0;
-            writes[set].descriptorCount = 16;
-            writes[set].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-            writes[set].pImageInfo = imageInfos[set].data();
+            VkWriteDescriptorSet write{};
+            write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            write.dstSet = result[set];
+            write.dstBinding = 0;
+            write.descriptorCount = 16;
+            write.descriptorType = set == 3 ? VK_DESCRIPTOR_TYPE_SAMPLER : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+            write.pImageInfo = infos.data();
+            vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+            ++descriptorWrites;
+            cache.emplace(groupKey, result[set]);
         }
-
-        for (uint32_t index = 0; index < 16; ++index)
-        {
-            samplerInfos[index] = {};
-            samplerInfos[index].sampler = samplers[index];
-        }
-        writes[3].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        writes[3].dstSet = result[3];
-        writes[3].dstBinding = 0;
-        writes[3].descriptorCount = 16;
-        writes[3].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
-        writes[3].pImageInfo = samplerInfos.data();
-
-        vkUpdateDescriptorSets(device, 4, writes, 0, nullptr);
-        gameCache.emplace(key, result);
         return true;
     }
 
@@ -1604,7 +1628,7 @@ struct BoundedDescriptorFrame
         for (uint32_t index = 0; index < 16; ++index)
         {
             infos[index] = {};
-            infos[index].imageView = index == 0 ? view : nullView;
+            infos[index].imageView = view; // same sample count and dimensionality in every slot
             infos[index].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         }
         VkWriteDescriptorSet write{};
@@ -1637,7 +1661,7 @@ struct BoundedDescriptorFrame
         for (uint32_t index = 0; index < 16; ++index)
         {
             imageInfos[index] = {};
-            imageInfos[index].imageView = index == 0 ? view : nullView;
+            imageInfos[index].imageView = index == 1 ? view : nullView;
             imageInfos[index].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
             samplerInfos[index] = {};
             samplerInfos[index].sampler = sampler;
@@ -1666,7 +1690,23 @@ struct BoundedDescriptorFrame
     {
         // The caller reaches this only after this frame's GPU fence has completed.
         // ProcBeginCommandList runs deferred resource destruction after this reset.
-        gameCache.clear();
+        lastGameValid = false;
+        if (std::getenv("HASWELL_DESCRIPTOR_STATS") != nullptr && gameDraws != 0)
+        {
+            totalDraws += gameDraws;
+            totalSkipped += skippedGameBinds;
+            totalWrites += descriptorWrites;
+            if (++statsFrames % 120 == 0)
+            {
+                fprintf(stderr, "Haswell descriptors: draws=%llu skipped=%llu sets-written=%llu\n",
+                    static_cast<unsigned long long>(totalDraws),
+                    static_cast<unsigned long long>(totalSkipped),
+                    static_cast<unsigned long long>(totalWrites));
+                totalDraws = totalSkipped = totalWrites = 0;
+            }
+        }
+        gameDraws = skippedGameBinds = descriptorWrites = 0;
+        for (auto& cache : gameCaches) cache.clear();
         singleTextureCache.clear();
         imguiCache.clear();
         gamePools.reset();
@@ -1676,6 +1716,12 @@ struct BoundedDescriptorFrame
 };
 
 static BoundedDescriptorFrame g_boundedDescriptorFrames[NUM_FRAMES];
+
+static void InvalidateBoundedGameBinding()
+{
+    if (g_vulkan)
+        g_boundedDescriptorFrames[g_frame].lastGameValid = false;
+}
 
 static void ResetBoundedDescriptorCaches()
 {
@@ -1727,6 +1773,13 @@ static bool BindBoundedGameDescriptors()
         key.handles[48 + index] = BoundedHandleKey(samplers[index]);
     }
 
+    ++frame.gameDraws;
+    if (frame.lastGameValid && frame.lastGameKey == key)
+    {
+        ++frame.skippedGameBinds;
+        return true;
+    }
+
     VkDescriptorSetLayout layouts[4]{};
     for (uint32_t index = 0; index < 4; ++index)
         layouts[index] = layout->descriptorSetLayouts[index]->vk;
@@ -1736,13 +1789,38 @@ static bool BindBoundedGameDescriptors()
         return false;
 
     auto* commandList = static_cast<plume::VulkanCommandList*>(g_commandLists[g_frame].get());
-    vkCmdBindDescriptorSets(commandList->vk, VK_PIPELINE_BIND_POINT_GRAPHICS, layout->vk,
-        0, uint32_t(sets.size()), sets.data(), 0, nullptr);
+    if (!frame.lastGameValid)
+    {
+        vkCmdBindDescriptorSets(commandList->vk, VK_PIPELINE_BIND_POINT_GRAPHICS, layout->vk,
+            0, uint32_t(sets.size()), sets.data(), 0, nullptr);
+    }
+    else
+    {
+        // One bind for the span of changed sets, including any unchanged sets
+        // between them. All four layouts remain identical to the prior draw.
+        uint32_t first = uint32_t(sets.size());
+        uint32_t end = 0;
+        for (uint32_t i = 0; i < sets.size(); ++i)
+        {
+            if (sets[i] != frame.lastGameSets[i])
+            {
+                first = std::min(first, i);
+                end = i + 1;
+            }
+        }
+        if (first < end)
+            vkCmdBindDescriptorSets(commandList->vk, VK_PIPELINE_BIND_POINT_GRAPHICS, layout->vk,
+                first, end - first, sets.data() + first, 0, nullptr);
+    }
+    frame.lastGameKey = key;
+    frame.lastGameSets = sets;
+    frame.lastGameValid = true;
     return true;
 }
 
 static bool BindBoundedSingleTexture(VkImageView view)
 {
+    InvalidateBoundedGameBinding();
     if (!g_vulkan)
         return true;
 
@@ -1763,6 +1841,7 @@ static bool BindBoundedSingleTexture(VkImageView view)
 
 static bool BindBoundedImGuiDescriptors(VkImageView view)
 {
+    InvalidateBoundedGameBinding();
     if (!g_vulkan)
         return true;
 
@@ -2116,6 +2195,9 @@ static void BeginCommandList()
     commandList->begin();
     commandList->resetQueryPool(g_queryPools[g_frame].get(), 0, NUM_QUERIES);
     commandList->writeTimestamp(g_queryPools[g_frame].get(), 0);
+#ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
+    InvalidateBoundedGameBinding();
+#endif
     commandList->setGraphicsPipelineLayout(g_pipelineLayout.get());
 #ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
     if (!g_vulkan)
@@ -3203,6 +3285,9 @@ static void ProcDrawImGui(const RenderCommand& cmd)
     auto& commandList = g_commandLists[g_frame];
     auto pipeline = g_imPipeline.get();
 
+#ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
+    InvalidateBoundedGameBinding();
+#endif
     commandList->setGraphicsPipelineLayout(g_imPipelineLayout.get());
     commandList->setPipeline(pipeline);
 #ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
@@ -3239,6 +3324,9 @@ static void ProcDrawImGui(const RenderCommand& cmd)
         };
 
     ImRect clipRect{};
+#ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
+    VkImageView lastImGuiView = VK_NULL_HANDLE;
+#endif
 
     for (int i = 0; i < drawData.CmdListsCount; i++)
     {
@@ -3317,9 +3405,14 @@ static void ProcDrawImGui(const RenderCommand& cmd)
                 if (g_vulkan)
                 {
                     
-                    if (!BindBoundedImGuiDescriptors(GetBoundedView(texture, TEXTURE_DESCRIPTOR_NULL_TEXTURE_2D)))
-                        continue;
-                    descriptorIndex = 0;
+                    const VkImageView view = GetBoundedView(texture, TEXTURE_DESCRIPTOR_NULL_TEXTURE_2D);
+                    if (lastImGuiView != view)
+                    {
+                        if (!BindBoundedImGuiDescriptors(view))
+                            continue;
+                        lastImGuiView = view;
+                    }
+                    descriptorIndex = texture != nullptr ? 1 : 0;
                 }
                 else
 #endif
@@ -3577,6 +3670,9 @@ static void ProcExecuteCommandList(const RenderCommand& cmd)
 
             auto &commandList = g_commandLists[g_frame];
             commandList->barriers(RenderBarrierStage::GRAPHICS, srcBarriers, std::size(srcBarriers));
+#ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
+            InvalidateBoundedGameBinding();
+#endif
             commandList->setGraphicsPipelineLayout(g_pipelineLayout.get());
             commandList->setPipeline(g_gammaCorrectionPipeline.get());
             bool gammaDescriptorsReady = true;
@@ -4722,8 +4818,23 @@ static void SanitizePipelineState(PipelineState& pipelineState)
     pipelineState.specConstants &= specConstantsMask;
 }
 
-static std::unique_ptr<RenderPipeline> CreateGraphicsPipeline(const PipelineState& pipelineState)
+static std::unique_ptr<RenderPipeline> CreateGraphicsPipeline(const PipelineState& requestedState)
 {
+    PipelineState pipelineState = requestedState;
+#ifdef UNLEASHED_RECOMP_HASWELL_VULKAN
+    // Diagnostic fallback, not a true alpha-to-coverage implementation.
+    // Keep MSAA enabled but use shader alpha testing for punch-through pixels.
+    static const bool alphaTestFallback = std::getenv("HASWELL_ALPHA_TEST_FALLBACK") != nullptr;
+    if (g_vulkan && alphaTestFallback && pipelineState.enableAlphaToCoverage)
+    {
+        pipelineState.enableAlphaToCoverage = false;
+        if ((pipelineState.specConstants & SPEC_CONSTANT_ALPHA_TO_COVERAGE) != 0)
+        {
+            pipelineState.specConstants &= ~SPEC_CONSTANT_ALPHA_TO_COVERAGE;
+            pipelineState.specConstants |= SPEC_CONSTANT_ALPHA_TEST;
+        }
+    }
+#endif
 #ifdef ASYNC_PSO_DEBUG
     ++g_pipelinesCurrentlyCompiling;
 #endif

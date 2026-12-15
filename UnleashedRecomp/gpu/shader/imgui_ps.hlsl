@@ -123,6 +123,12 @@ float4 SampleSdfFont(float4 color, Texture2D<float4> texture, float2 uv, float2 
     return color;
 }
 
+#if defined(__spirv__) && defined(UNLEASHED_RECOMP_HASWELL_VULKAN)
+#define HASWELL_V04_STATIC_HELPER_SLOT 1u
+#else
+#define HASWELL_V04_STATIC_HELPER_SLOT (g_PushConstants.Texture2DDescriptorIndex & 0x7FFFFFFF)
+#endif
+
 float4 main(in Interpolators interpolators) : SV_Target
 {
     float4 color = interpolators.Color;
@@ -130,7 +136,7 @@ float4 main(in Interpolators interpolators) : SV_Target
     
     if (g_PushConstants.Texture2DDescriptorIndex != 0)
     {
-        Texture2D<float4> texture = g_Texture2DDescriptorHeap[g_PushConstants.Texture2DDescriptorIndex & 0x7FFFFFFF];
+        Texture2D<float4> texture = g_Texture2DDescriptorHeap[HASWELL_V04_STATIC_HELPER_SLOT];
         
         if ((g_PushConstants.Texture2DDescriptorIndex & 0x80000000) != 0)
         {
